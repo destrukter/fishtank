@@ -4,3 +4,6 @@
 *.bin
 *.elf
 src/secrets.h
+app/build/
+app/Fishtank.apk
+app/Fishtank.apk.idsig
