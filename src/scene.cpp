@@ -74,11 +74,13 @@ constexpr int NPELLET = 10;
 constexpr float GROUND_Y = H - 7, PELLET_LIFE = 30;
 Pellet pellets[NPELLET];
 
+float fallSpeed = 14.0f;   // px/s; kibble for the dog falls faster than fish flakes
+
 void pelletsUpdate(float dt) {
   for (auto& p : pellets) {
     if (!p.alive) continue;
     p.age += dt;
-    if (p.y < GROUND_Y) p.y = fminf(GROUND_Y, p.y + dt * 14.0f);
+    if (p.y < GROUND_Y) p.y = fminf(GROUND_Y, p.y + dt * fallSpeed);
     if (p.age > PELLET_LIFE) p.alive = false;
   }
 }
@@ -261,6 +263,245 @@ void bubbleDraw(const Bubble& b) {
         plot(x, y, rgb(230, 245, 255));                                  // highlight
     }
 }
+
+// ---------- dog: a white Shih Tzu walking on the tank floor ----------
+// Local coordinates (before scaling): lx forward (head at +), ly up is negative, 0 = floor.
+enum DogState { WALK, STAND, SIT, EAT, HOP };
+struct Dog {
+  float x = 120, face = 1, scale = 1.3f;
+  int dir = 1;
+  DogState state = STAND;
+  float stateTime = 2, targetX = 120;
+  float gait = 0, wag = 0, wagSpeed = 6, sit = 0, hop = 0, hopT = 0, eat = 0, blink = 0, nextBlink = 3;
+  bool tongue = false;
+  Pellet* meal = nullptr;
+} dog;
+
+constexpr float DOG_FLOOR = H - 4;
+constexpr float DOG_HEAD_X = 26;   // head center, local
+
+inline float dogHeadScreenX() { return dog.x + dog.face * DOG_HEAD_X * dog.scale; }
+
+void dogSet(DogState s, float t) { dog.state = s; dog.stateTime = t; }
+
+void dogUpdate(float dt) {
+  Dog& d = dog;
+  d.stateTime -= dt;
+  d.wag += dt * d.wagSpeed;
+  d.blink -= dt;
+  d.nextBlink -= dt;
+  if (d.nextBlink <= 0) { d.blink = 0.15f; d.nextBlink = frand(2.5f, 6); }
+
+  // food on (or near) the floor wins over everything except a hop
+  if (d.state != HOP && d.state != EAT) {
+    Pellet* best = nullptr;
+    float bestD = 1e9f;
+    for (auto& p : pellets)
+      if (p.alive && p.y > GROUND_Y - 30) {
+        float dd = fabsf(p.x - dogHeadScreenX());
+        if (dd < bestD) { bestD = dd; best = &p; }
+      }
+    if (best) {
+      d.meal = best;
+      // stand so the head ends up over the pellet
+      int want = best->x > d.x ? 1 : -1;
+      if (fabsf(best->x - d.x) > DOG_HEAD_X * d.scale * 1.4f || want == d.dir) d.dir = want;
+      d.targetX = best->x - d.dir * DOG_HEAD_X * d.scale;
+      if (d.state != WALK) dogSet(WALK, 10);
+    }
+  }
+
+  switch (d.state) {
+    case WALK: {
+      float dx = d.targetX - d.x;
+      if (fabsf(dx) > 3) d.dir = dx > 0 ? 1 : -1;
+      float speed = d.meal ? 45 : 28;
+      if (fabsf(dx) <= 2 && fabsf(d.face - d.dir) < 0.05f) {
+        if (d.meal && d.meal->alive && fabsf(d.meal->x - dogHeadScreenX()) < 8) dogSet(EAT, 1.2f);
+        else { d.meal = nullptr; random(100) < 40 ? dogSet(SIT, frand(3, 7)) : dogSet(STAND, frand(1.5f, 4)); }
+      } else {
+        d.x += d.face * speed * dt * fminf(1.0f, fabsf(dx) / 6);
+        d.gait += dt * speed * 0.35f;
+      }
+      d.wagSpeed = d.meal ? 14 : 7;
+      break;
+    }
+    case EAT:
+      d.eat = fminf(1, d.eat + dt * 5);
+      d.wagSpeed = 16;
+      if (d.stateTime < 0.6f && d.meal && d.meal->alive) d.meal->alive = false;   // munch
+      if (d.stateTime <= 0) { d.meal = nullptr; dogSet(STAND, 1.0f); d.tongue = true; }
+      break;
+    case HOP:
+      d.hopT += dt;
+      d.hop = sinf(fminf(d.hopT / 0.45f, 1.0f) * 3.14159f) * 18;
+      d.wagSpeed = 18;
+      if (d.hopT >= 0.45f) { d.hop = 0; dogSet(STAND, 1.5f); }
+      break;
+    case SIT:
+    case STAND:
+      d.wagSpeed = d.state == SIT ? 4 : 7;
+      if (d.stateTime <= 0) {
+        d.tongue = random(100) < 35;
+        d.targetX = frand(55, W - 55);
+        dogSet(WALK, 20);
+      }
+      break;
+  }
+  if (d.state != EAT) d.eat = fmaxf(0, d.eat - dt * 4);
+  d.sit += ((d.state == SIT ? 1.0f : 0.0f) - d.sit) * fminf(1, dt * 4);
+  d.face = d.face < d.dir ? fminf(d.face + dt * 2.5f, d.dir) : fmaxf(d.face - dt * 2.5f, d.dir);
+  d.x = fminf(fmaxf(d.x, 40), W - 40);
+}
+
+void dogHop() {
+  if (dog.state == HOP) return;
+  dog.hopT = 0;
+  dog.tongue = true;
+  dog.meal = nullptr;
+  dogSet(HOP, 1);
+}
+
+// fur color: slightly warm white, darker toward the bottom, gray at the outline
+inline uint16_t fur(float k) { return shade({250, 248, 240}, k); }
+
+void dogDraw() {
+  const Dog& d = dog;
+  const float s = d.scale;
+  float fc = d.face;
+  if (fabsf(fc) < 0.15f) fc = fc < 0 ? -0.15f : 0.15f;
+  const float walking = d.state == WALK ? 1.0f : 0.0f;
+  const float bounce = walking * fabsf(sinf(d.gait)) * 1.5f;
+  const float baseY = DOG_FLOOR - d.hop;
+  // the body tips back when sitting; the head rises a little and dips when eating
+  const float tilt = -0.32f * d.sit;
+  const float ct = cosf(tilt), st = sinf(tilt);
+  const float headY = -46 - bounce - 4 * d.sit + 12 * d.eat, headX = DOG_HEAD_X + 3 * d.eat;
+  const float tailAng = sinf(d.wag) * 0.45f;
+  const float turnDark = 0.7f + 0.3f * fabsf(d.face);
+  const bool blink = d.blink > 0;
+
+  int xa = (int)(d.x - 46 * s) - 1, xb = (int)(d.x + 46 * s) + 1;
+  int ya = max((int)(baseY - 74 * s) - 1, stripTop), yb = min((int)baseY + 1, stripTop + STRIP_H - 1);
+  xa = max(xa, 0); xb = min(xb, W - 1);
+
+  for (int sy = ya; sy <= yb; ++sy) {
+    const float ly = (sy + 0.5f - baseY) / s;
+    for (int sx = xa; sx <= xb; ++sx) {
+      const float lx = (sx + 0.5f - d.x) / (fc * s);
+      uint16_t c = 0;
+      bool hit = false;
+
+      // ---- head group (drawn on top of everything) ----
+      float hx = lx - headX, hy = ly - headY;
+      // eyes (3/4 view, both visible), big and dark
+      for (int e = 0; e < 2 && !hit; ++e) {
+        float ex = hx - (e ? 7.5f : -1.0f), ey = hy + 1.5f;
+        if (blink) {
+          if (fabsf(ey) < 0.7f && fabsf(ex) < 3.0f) { c = rgb(40, 30, 30); hit = true; }
+        } else if (ex * ex + ey * ey < 10.5f) {
+          bool shine = (ex + 1.0f) * (ex + 1.0f) + (ey + 1.2f) * (ey + 1.2f) < 1.3f;
+          c = shine ? rgb(255, 255, 255) : rgb(25, 18, 18);
+          hit = true;
+        }
+      }
+      if (!hit) {   // nose
+        float nx = hx - 10.5f, ny = hy - 4.5f;
+        if (nx * nx * 1.2f + ny * ny < 6.5f) {
+          c = (nx + 0.8f) * (nx + 0.8f) + (ny + 0.9f) * (ny + 0.9f) < 0.9f ? rgb(120, 110, 110) : rgb(15, 10, 10);
+          hit = true;
+        }
+      }
+      if (!hit && d.tongue && d.state != EAT) {   // little pink tongue
+        float tx = hx - 10.0f, ty = hy - 10.5f;
+        if (tx * tx + ty * ty * 0.6f < 4.5f) { c = rgb(255, 120, 150); hit = true; }
+      }
+      if (!hit) {   // bow on the topknot
+        float bx = hx - 1.0f, by = hy + 18.5f;
+        if ((fabsf(bx) - 3.0f) * (fabsf(bx) - 3.0f) / 9.0f + by * by / 5.0f < 1.0f || bx * bx + by * by < 2.2f) {
+          c = bx * bx + by * by < 2.2f ? rgb(200, 40, 110) : rgb(255, 90, 160);
+          hit = true;
+        }
+      }
+      if (!hit) {   // long ear, cream colored, hanging behind the eyes; sways with the walk
+        float sway = sinf(d.gait) * 1.5f * walking;
+        float ex = hx + 10.0f - sway * (hy + 6) / 14, ey = hy - 4.0f;
+        float de = ex * ex / 26.0f + ey * ey / 170.0f;
+        if (de < 1.0f) {
+          float strand = 0.97f + 0.03f * sinf(ex * 2.6f);
+          c = shade({250, 236, 212}, (de > 0.8f ? 0.8f : 1.0f) * strand * (1.0f - 0.1f * (ey + 13) / 26) * turnDark);
+          hit = true;
+        }
+      }
+      if (!hit) {   // beard / mustache under the muzzle
+        float mx = hx - 6.0f, my = hy - 8.0f;
+        float dm = mx * mx / 64.0f + my * my / 49.0f;
+        if (dm < 1.0f) {
+          c = fur((0.97f + 0.03f * sinf(mx * 2.4f)) * (dm > 0.85f ? 0.8f : 1.0f) * turnDark);
+          hit = true;
+        }
+      }
+      if (!hit) {   // fluffy round head, topknot on top
+        float dh = (hx * hx + hy * hy) / (15.5f * 15.5f);
+        float tk = (hx - 1) * (hx - 1) / 30.0f + (hy + 15) * (hy + 15) / 25.0f;
+        if (dh < 1.0f || tk < 1.0f) {
+          float edge = dh < 1.0f ? dh : tk;
+          c = fur((edge > 0.86f ? 0.78f : 1.0f - 0.06f * (hy / 14)) * turnDark);
+          hit = true;
+        }
+      }
+
+      // ---- body group (tilted when sitting) ----
+      if (!hit) {
+        float px = lx + 4, py = ly + 10;                       // pivot near the hips
+        float bx = px * ct - py * st - 4, by = px * st + py * ct - 10;
+        // plume tail curling up over the back, wagging
+        float tx = bx + 22, ty = by + 34;
+        float ca = cosf(tailAng), sa = sinf(tailAng);
+        float rx = tx * ca - ty * sa, ry = tx * sa + ty * ca;
+        float tr = sqrtf(rx * rx + ry * ry);
+        if (tr > 5 && tr < 16 && ry < 2 && rx > -14 && rx < 10) {
+          float fluff = 0.97f + 0.03f * sinf(tr * 1.6f);
+          c = fur((tr > 14.5f || tr < 6.5f ? 0.75f : 1.0f) * fluff * turnDark);
+          hit = true;
+        }
+        // body
+        float ex = (bx + 2) / 26.0f, ey = (by + 24) / 15.0f;
+        float db = ex * ex + ey * ey;
+        if (!hit && db < 1.0f) {
+          c = fur((db > 0.9f && ey < 0 ? 0.8f : 1.0f - 0.1f * ey) * turnDark);
+          hit = true;
+        }
+        // long coat hanging down almost to the floor, wavy hem
+        if (!hit && by > -24 && fabsf(bx + 3) < 25 + (by + 24) * 0.12f) {
+          float hem = -3.5f + 1.3f * sinf(bx * 0.8f + d.gait * 1.5f) - 3.0f * d.sit * (bx > 0);
+          if (by < hem) {
+            float strand = 0.95f + 0.05f * sinf(bx * 2.3f);
+            bool rim = fabsf(bx + 3) > 23.5f + (by + 24) * 0.12f || by > hem - 1.2f;
+            c = fur((rim ? 0.75f : 0.98f - 0.1f * (by + 24) / 20) * strand * turnDark);
+            hit = true;
+          }
+        }
+        // paws peeking out under the hem, moving with the gait
+        if (!hit && ly > -5) {
+          const float pawX[4] = {-20, -11, 7, 15};
+          for (int i = 0; i < 4 && !hit; ++i) {
+            float step = walking * sinf(d.gait + (i & 1 ? 3.14159f : 0) + (i < 2 ? 1.6f : 0)) * 3.0f;
+            float lift = walking * fmaxf(0, sinf(d.gait + (i & 1 ? 3.14159f : 0) + (i < 2 ? 1.6f : 0))) * 1.5f;
+            float ex2 = (lx - pawX[i] - step) / 3.6f, ey2 = (ly + 2.0f + lift) / 2.3f;
+            float dp = ex2 * ex2 + ey2 * ey2;
+            if (dp < 1.0f) { c = fur((dp > 0.6f ? 0.7f : 0.92f) * turnDark); hit = true; }
+          }
+        }
+      }
+      if (hit) plot(sx, sy, c);
+    }
+  }
+  // soft shadow on the sand
+  for (int x = (int)(d.x - 30 * s); x <= (int)(d.x + 30 * s); ++x) plot(x, H - 2, rgb(25, 20, 15));
+}
+
+scene::Mode mode = scene::FISH;
 }  // namespace
 
 namespace scene {
@@ -300,10 +541,27 @@ void begin() {
   for (auto& b : bubbles) bubbleSpawn(b, true);
 }
 
+void setMode(Mode m) {
+  mode = m;
+  fallSpeed = m == DOG ? 70.0f : 14.0f;
+  for (auto& p : pellets) p.alive = false;
+}
+Mode getMode() { return mode; }
+
+void tap() {   // a single knock on the tank
+  if (mode == DOG) { dogHop(); return; }
+  for (auto& f : fish) {   // startled: dart away for a moment
+    f.dir = random(2) ? 1 : -1;
+    f.speed = f.baseSpeed * 3.0f;
+    f.timer = 0.8f;
+  }
+}
+
 void update(float dt) {
   now += dt;
   pelletsUpdate(dt);
-  for (auto& f : fish) fishUpdate(f, dt);
+  if (mode == FISH) for (auto& f : fish) fishUpdate(f, dt);
+  else dogUpdate(dt);
   for (auto& b : bubbles) {
     b.y -= b.speed * dt;
     if (b.y < -b.r - 2) bubbleSpawn(b, false);
@@ -317,8 +575,13 @@ void render(int top, uint16_t* out) {
   for (auto& w : weeds) weedDraw(w);
   groundDraw();
   for (auto& p : pellets) pelletDraw(p);
-  for (auto& f : fish) fishDraw(f);
-  for (auto& b : bubbles) bubbleDraw(b);
+  if (mode == FISH) {
+    for (auto& f : fish) fishDraw(f);
+    for (auto& b : bubbles) bubbleDraw(b);
+  } else {
+    for (auto& b : bubbles) bubbleDraw(b);
+    dogDraw();
+  }
 }
 
 }  // namespace scene

@@ -1,6 +1,7 @@
 #include "commands.h"
 #include "display.h"
 #include "scene.h"
+#include "imu.h"
 
 namespace {
 int bright = 80;
@@ -80,8 +81,24 @@ String exec(char* line) {
     scene::setFishSize(i, v);
     return "ok size " + String(i);
   }
+  if (!strcmp(cmd, "mode")) {
+    char* m = strtok_r(nullptr, " ", &save);
+    if (m && !strcmp(m, "fish")) scene::setMode(scene::FISH);
+    else if (m && !strcmp(m, "dog")) scene::setMode(scene::DOG);
+    else return "err mode: fish or dog";
+    return String("ok mode ") + m;
+  }
+  if (!strcmp(cmd, "tap")) {
+    char* a = strtok_r(nullptr, " ", &save);
+    if (!a) { scene::tap(); return "ok tap"; }   // simulate a knock
+    float g = strtof(a, nullptr);
+    if (g < 0.05f || g > 3.0f) return "err tap: threshold 0.05-3.0 g";
+    imu::setThreshold(g);
+    return "ok tap threshold " + String(g, 2);
+  }
+  if (!strcmp(cmd, "imu")) return "ok " + imu::status();
   if (!strcmp(cmd, "state")) return "ok " + commands::stateJson();
-  if (!strcmp(cmd, "help")) return "ok commands: feed [n], bright <0-100>, name <i> <text>, color <i> <rrggbb>, size <i> <n>, state";
+  if (!strcmp(cmd, "help")) return "ok commands: feed [n], bright <0-100>, mode fish|dog, name <i> <text>, color <i> <rrggbb>, size <i> <n>, tap [g], imu, state";
   return "err unknown command";
 }
 }  // namespace
@@ -104,7 +121,8 @@ String run(const char* input) {
 }
 
 String stateJson() {
-  String s = "{\"v\":1,\"bright\":" + String(bright) + ",\"msg\":\"" + jsonEscape(lastMsg.c_str()) + "\",\"fish\":[";
+  String s = "{\"v\":1,\"mode\":\"" + String(scene::getMode() == scene::DOG ? "dog" : "fish") +
+             "\",\"imu\":" + String(imu::present() ? "true" : "false") + ",\"bright\":" + String(bright) + ",\"msg\":\"" + jsonEscape(lastMsg.c_str()) + "\",\"fish\":[";
   for (int i = 0; i < scene::fishCount(); ++i) {
     char col[7];
     snprintf(col, sizeof col, "%06x", (unsigned)scene::fishColor(i));

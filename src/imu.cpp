@@ -1,0 +1,151 @@
+#include "imu.h"
+#include <Wire.h>
+
+namespace {
+constexpr int PIN_SDA = 32, PIN_SCL = 33;
+constexpr uint8_t REG_SMPLRT_DIV = 0x19, REG_CONFIG = 0x1A, REG_GYRO_CONFIG = 0x1B,
+                  REG_ACCEL_CONFIG = 0x1C, REG_ACCEL_XOUT_H = 0x3B, REG_PWR_MGMT_1 = 0x6B,
+                  REG_WHO_AM_I = 0x75;
+constexpr float ACCEL_LSB_PER_G = 8192.0f;   // +-4 g range
+
+uint8_t addr = 0;
+volatile float thresholdG = 0.30f;
+QueueHandle_t events;
+
+// latest values, written by the sensor task (single floats: no torn reads on ESP32)
+volatile float gx = 0, gy = 0, gz = 1;   // low-passed gravity
+volatile float lastPeak = 0;
+
+bool writeReg(uint8_t reg, uint8_t val) {
+  Wire.beginTransmission(addr);
+  Wire.write(reg);
+  Wire.write(val);
+  return Wire.endTransmission() == 0;
+}
+
+bool readRegs(uint8_t reg, uint8_t* out, size_t n) {
+  Wire.beginTransmission(addr);
+  Wire.write(reg);
+  if (Wire.endTransmission(false) != 0) return false;
+  if (Wire.requestFrom(addr, (uint8_t)n) != n) return false;
+  for (size_t i = 0; i < n; ++i) out[i] = Wire.read();
+  return true;
+}
+
+bool readAccel(float& x, float& y, float& z) {
+  uint8_t b[6];
+  if (!readRegs(REG_ACCEL_XOUT_H, b, 6)) return false;
+  x = (int16_t)(b[0] << 8 | b[1]) / ACCEL_LSB_PER_G;
+  y = (int16_t)(b[2] << 8 | b[3]) / ACCEL_LSB_PER_G;
+  z = (int16_t)(b[4] << 8 | b[5]) / ACCEL_LSB_PER_G;
+  return true;
+}
+
+const char* chipName(uint8_t who) {
+  switch (who) {
+    case 0x68: return "MPU6050";
+    case 0x70: return "MPU6500";
+    case 0x71: return "MPU9250";
+    case 0x19: return "MPU6886";
+    default:   return "unknown";
+  }
+}
+
+// 200 Hz: remove gravity with a low-pass, a tap is a short spike in what is left.
+void task(void*) {
+  constexpr float DT = 0.005f;
+  constexpr uint32_t REFRACTORY_MS = 120, DOUBLE_MIN_MS = 120, DOUBLE_MAX_MS = 500;
+  float lx = 0, ly = 0, lz = 1;
+  bool primed = false;
+  uint32_t lastTap = 0, pendingTap = 0;
+  TickType_t wake = xTaskGetTickCount();
+  for (;;) {
+    vTaskDelayUntil(&wake, pdMS_TO_TICKS(5));
+    float x, y, z;
+    if (!readAccel(x, y, z)) continue;
+    if (!primed) { lx = x; ly = y; lz = z; primed = true; }
+    const float k = DT / 0.5f;                       // 0.5 s time constant
+    lx += (x - lx) * k; ly += (y - ly) * k; lz += (z - lz) * k;
+    gx = lx; gy = ly; gz = lz;
+    float dx = x - lx, dy = y - ly, dz = z - lz;
+    float peak = sqrtf(dx * dx + dy * dy + dz * dz);
+    uint32_t now = millis();
+
+    if (peak > thresholdG && now - lastTap > REFRACTORY_MS) {
+      // log the raw spike so we can learn which face was tapped
+      Serial.printf("[tap] peak=%.2fg d=(%+.2f %+.2f %+.2f) g=(%+.2f %+.2f %+.2f)\r\n",
+                    peak, dx, dy, dz, lx, ly, lz);
+      lastPeak = peak;
+      if (pendingTap && now - pendingTap >= DOUBLE_MIN_MS && now - pendingTap <= DOUBLE_MAX_MS) {
+        imu::Event e = imu::DOUBLE_TAP;
+        xQueueSend(events, &e, 0);
+        pendingTap = 0;
+      } else {
+        pendingTap = now;
+      }
+      lastTap = now;
+    }
+    if (pendingTap && now - pendingTap > DOUBLE_MAX_MS) {   // no second tap came
+      imu::Event e = imu::TAP;
+      xQueueSend(events, &e, 0);
+      pendingTap = 0;
+    }
+  }
+}
+}  // namespace
+
+namespace imu {
+
+bool begin() {
+  events = xQueueCreate(8, sizeof(Event));
+  Wire.begin(PIN_SDA, PIN_SCL, 400000);
+  String found;
+  for (uint8_t a = 0x08; a < 0x78; ++a) {             // presence check only, nothing is written
+    Wire.beginTransmission(a);
+    if (Wire.endTransmission() == 0) {
+      char s[6];
+      snprintf(s, sizeof s, " 0x%02X", a);
+      found += s;
+      if ((a == 0x68 || a == 0x69) && !addr) addr = a;
+    }
+  }
+  Serial.printf("imu: i2c scan (SDA %d, SCL %d):%s\r\n", PIN_SDA, PIN_SCL,
+                found.length() ? found.c_str() : " nothing found");
+  if (!addr) return false;
+  uint8_t who = 0;
+  readRegs(REG_WHO_AM_I, &who, 1);
+  Serial.printf("imu: 0x%02X WHO_AM_I=0x%02X (%s)\r\n", addr, who, chipName(who));
+  // Volatile sensor settings, lost at power-off.
+  bool ok = writeReg(REG_PWR_MGMT_1, 0x01)            // wake up, gyro PLL clock
+         && writeReg(REG_CONFIG, 0x01)                // low-pass 184 Hz: keep the tap spikes
+         && writeReg(REG_SMPLRT_DIV, 4)               // 1 kHz / 5 = 200 Hz
+         && writeReg(REG_ACCEL_CONFIG, 0x08)          // +-4 g
+         && writeReg(REG_GYRO_CONFIG, 0x08);          // +-500 deg/s
+  delay(50);
+  if (!ok) { Serial.println("imu: configuration failed"); addr = 0; return false; }
+  xTaskCreatePinnedToCore(task, "imu", 3072, nullptr, 2, nullptr, 0);
+  return true;
+}
+
+bool present() { return addr != 0; }
+
+Event nextEvent() {
+  Event e;
+  if (!events || xQueueReceive(events, &e, 0) != pdTRUE) return NONE;
+  return e;
+}
+
+void setThreshold(float g) { thresholdG = g; }
+float threshold() { return thresholdG; }
+
+String status() {
+  if (!addr) return "no sensor";
+  float x = gx, y = gy, z = gz;
+  float roll = atan2f(y, z) * 57.2958f, pitch = atan2f(-x, sqrtf(y * y + z * z)) * 57.2958f;
+  char s[128];
+  snprintf(s, sizeof s, "gravity=(%+.2f %+.2f %+.2f)g roll=%+.0f pitch=%+.0f last_peak=%.2fg threshold=%.2fg",
+           x, y, z, roll, pitch, (float)lastPeak, (float)thresholdG);
+  return s;
+}
+
+}  // namespace imu

@@ -1,0 +1,14 @@
+// Motion sensor (stock firmware used an MPU6050 on I2C SDA 32 / SCL 33) and tap detection.
+#pragma once
+#include <Arduino.h>
+
+namespace imu {
+enum Event { NONE, TAP, DOUBLE_TAP };
+
+bool begin();                 // scans the bus, logs what it finds; false if no sensor
+bool present();
+Event nextEvent();            // non-blocking, called from loop()
+void setThreshold(float g);   // tap sensitivity: peak of the gravity-free acceleration, in g
+float threshold();
+String status();              // one line: accel, tilt, threshold
+}

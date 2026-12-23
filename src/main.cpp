@@ -4,6 +4,7 @@
 #include "scene.h"
 #include "commands.h"
 #include "ble.h"
+#include "imu.h"
 
 static uint16_t strip[lcd::W * scene::STRIP_H];
 static constexpr uint32_t FRAME_MS = 33;   // cap at about 30 fps
@@ -39,12 +40,13 @@ static bool serialLine(char* buf, size_t len) {
 
 void setup() {
   Serial.begin(115200);
-  Serial.println("\r\nFishtank firmware v0.2 (Bluetooth)");
+  Serial.println("\r\nFishtank firmware v0.3 (Bluetooth, taps, dog)");
   lcd::begin();
   scene::begin();
   scene::update(0);
   drawFrame();                 // draw one frame before the light comes on
   commands::begin();           // sets the backlight
+  if (!imu::begin()) Serial.println("imu: not found, taps disabled");
   ble::begin("Fishtank");
   ble::publish(commands::stateJson());
   Serial.println("Type 'help' for commands.");
@@ -60,6 +62,11 @@ void loop() {
 
   while (ble::nextCommand(line, sizeof line)) handle(line, "ble");
   if (serialLine(serialBuf, sizeof serialBuf)) handle(serialBuf, "serial");
+  switch (imu::nextEvent()) {   // knocks on the tank: double = feed (like the stock firmware)
+    case imu::DOUBLE_TAP: handle("feed", "knock"); break;
+    case imu::TAP: scene::tap(); Serial.println("knock> tap"); break;
+    default: break;
+  }
 
   scene::update(dt);
   drawFrame();
