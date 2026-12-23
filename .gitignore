@@ -1,0 +1,5 @@
+.pio/
+.vscode/
+# never commit firmware images (the original backup may hold WiFi credentials)
+*.bin
+*.elf
