@@ -19,11 +19,19 @@ void window(int x, int y, int w, int h) {   // offsets are 0/0 in this orientati
 
 namespace lcd {
 
-void backlight(bool on) { digitalWrite(PIN_BL, on ? LOW : HIGH); }
+constexpr int BL_CHANNEL = 0, BL_BITS = 8;
+
+void brightness(int percent) {
+  percent = constrain(percent, 0, 100);
+  int duty = (percent * 255 + 50) / 100;
+  ledcWrite(BL_CHANNEL, 255 - duty);   // active LOW: full duty = dark
+}
 
 void begin() {
-  pinMode(PIN_DC, OUTPUT); pinMode(PIN_RST, OUTPUT); pinMode(PIN_BL, OUTPUT);
-  backlight(false);
+  pinMode(PIN_DC, OUTPUT); pinMode(PIN_RST, OUTPUT);
+  ledcSetup(BL_CHANNEL, 5000, BL_BITS);
+  ledcAttachPin(PIN_BL, BL_CHANNEL);
+  brightness(0);
   SPI.begin(PIN_SCLK, -1, PIN_MOSI, -1);
   digitalWrite(PIN_RST, HIGH); delay(20);
   digitalWrite(PIN_RST, LOW);  delay(20);

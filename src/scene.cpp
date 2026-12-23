@@ -38,7 +38,7 @@ float now = 0;   // scene time in seconds
 
 // ---------- fish ----------
 struct Fish {
-  const char* name;
+  char name[scene::FISH_NAME_MAX + 1];
   Rgb color;
   float len;        // total length in pixels
   float baseSpeed;  // px/s
@@ -46,6 +46,7 @@ struct Fish {
   int dir;          // +1 right, -1 left
   float face;       // -1..1, eases toward dir; |face| < 1 while turning
   float phase, bob, timer;
+  float notice;     // seconds before this fish notices a new pellet
 };
 
 Fish fish[] = {
@@ -53,6 +54,7 @@ Fish fish[] = {
   {"Koi",    {255, 120, 20}, 54, 36},
   {"Violet", {255, 80, 200}, 38, 46},
 };
+constexpr int NFISH = sizeof fish / sizeof fish[0];
 
 void fishStart(Fish& f, int i) {
   f.x = 50 + i * 70;
@@ -63,11 +65,59 @@ void fishStart(Fish& f, int i) {
   f.phase = frand(0, 6.28f);
   f.bob = frand(0, 6.28f);
   f.timer = frand(2, 5);
+  f.notice = frand(1.0f, 2.5f);
+}
+
+// ---------- food ----------
+struct Pellet { float x, y, age; bool alive; };
+constexpr int NPELLET = 10;
+constexpr float GROUND_Y = H - 7, PELLET_LIFE = 30;
+Pellet pellets[NPELLET];
+
+void pelletsUpdate(float dt) {
+  for (auto& p : pellets) {
+    if (!p.alive) continue;
+    p.age += dt;
+    if (p.y < GROUND_Y) p.y = fminf(GROUND_Y, p.y + dt * 14.0f);
+    if (p.age > PELLET_LIFE) p.alive = false;
+  }
+}
+
+void pelletDraw(const Pellet& p) {
+  if (!p.alive) return;
+  float fade = p.age > PELLET_LIFE - 5 ? (PELLET_LIFE - p.age) / 5 : 1;   // dissolve
+  float wob = p.y < GROUND_Y ? sinf(now * 4.0f + p.x) * 1.2f : 0;
+  int x = (int)(p.x + wob), y = (int)p.y;
+  uint16_t c = shade({230, 150, 60}, fade), d = shade({150, 80, 30}, fade);
+  plot(x, y, c); plot(x + 1, y, c); plot(x, y + 1, d); plot(x + 1, y + 1, d);
+}
+
+inline float headX(const Fish& f) { return f.x + f.face * f.len * 0.48f; }
+
+// Swim toward the nearest pellet; returns true while chasing.
+bool fishChase(Fish& f, float dt) {
+  Pellet* best = nullptr;
+  float bestD = 1e9f, hx = headX(f);
+  for (auto& p : pellets)
+    if (p.alive && p.age >= f.notice) {
+      float d = fabsf(p.x - hx) + fabsf(p.y - f.y);
+      if (d < bestD) { bestD = d; best = &p; }
+    }
+  if (!best) return false;
+  float dx = best->x - f.x;
+  if (fabsf(dx) > f.len * 0.3f) f.dir = dx > 0 ? 1 : -1;
+  f.targetY = best->y;
+  f.speed = f.baseSpeed * 1.7f;
+  float ex = best->x - hx, ey = best->y - f.y, r = fmaxf(5.0f, f.len * 0.15f);
+  if (ex * ex + ey * ey < r * r && fabsf(f.face) > 0.5f) best->alive = false;   // gulp
+  f.timer = 1.0f;                   // calm down shortly after the food is gone
+  return true;
 }
 
 void fishUpdate(Fish& f, float dt) {
-  f.timer -= dt;
-  if (f.timer <= 0) {               // new plan every few seconds
+  bool chasing = fishChase(f, dt);
+  if (!chasing) f.timer -= dt;
+  if (!chasing && f.timer <= 0) {   // new plan every few seconds
     f.timer = frand(3, 8);
     f.targetY = frand(30, 170);
     f.speed = f.baseSpeed * frand(0.6f, 1.4f);
@@ -80,7 +130,8 @@ void fishUpdate(Fish& f, float dt) {
   float step = dt * 2.0f;           // a turn takes about a second
   f.face = f.face < f.dir ? fminf(f.face + step, f.dir) : fmaxf(f.face - step, f.dir);
   f.x += f.face * f.speed * dt;
-  f.y += (f.targetY - f.y) * fminf(1.0f, dt * 0.5f);
+  f.y += (f.targetY - f.y) * fminf(1.0f, dt * (chasing ? 2.0f : 0.5f));
+  f.y = fminf(fmaxf(f.y, f.len * 0.25f), GROUND_Y - f.len * 0.15f);
   f.phase += dt * (4.0f + f.speed * 0.12f);
 }
 
@@ -214,14 +265,44 @@ void bubbleDraw(const Bubble& b) {
 
 namespace scene {
 
+int fishCount() { return NFISH; }
+const char* fishName(int i) { return fish[i].name; }
+uint32_t fishColor(int i) {
+  return ((uint32_t)fish[i].color.r << 16) | ((uint32_t)fish[i].color.g << 8) | (uint32_t)fish[i].color.b;
+}
+int fishSize(int i) { return (int)fish[i].len; }
+
+void setFishName(int i, const char* name) {
+  strncpy(fish[i].name, name, FISH_NAME_MAX);
+  fish[i].name[FISH_NAME_MAX] = 0;
+}
+void setFishColor(int i, uint32_t rgb) {
+  fish[i].color = {(float)((rgb >> 16) & 255), (float)((rgb >> 8) & 255), (float)(rgb & 255)};
+}
+void setFishSize(int i, int len) {
+  fish[i].len = constrain(len, FISH_SIZE_MIN, FISH_SIZE_MAX);
+  fish[i].baseSpeed = 20 + (FISH_SIZE_MAX - fish[i].len) * 0.4f;   // small fish are quicker
+}
+
+int feed(int n) {
+  int dropped = 0;
+  for (auto& p : pellets)
+    if (!p.alive && dropped < n) {
+      p = {frand(40, W - 40), frand(-12, 0), 0, true};
+      ++dropped;
+    }
+  return dropped;
+}
+
 void begin() {
   randomSeed(esp_random());
-  for (int i = 0; i < (int)(sizeof fish / sizeof fish[0]); ++i) fishStart(fish[i], i);
+  for (int i = 0; i < NFISH; ++i) fishStart(fish[i], i);
   for (auto& b : bubbles) bubbleSpawn(b, true);
 }
 
 void update(float dt) {
   now += dt;
+  pelletsUpdate(dt);
   for (auto& f : fish) fishUpdate(f, dt);
   for (auto& b : bubbles) {
     b.y -= b.speed * dt;
@@ -235,6 +316,7 @@ void render(int top, uint16_t* out) {
   memset(buf, 0, W * STRIP_H * 2);   // black: dark areas look transparent in the cube
   for (auto& w : weeds) weedDraw(w);
   groundDraw();
+  for (auto& p : pellets) pelletDraw(p);
   for (auto& f : fish) fishDraw(f);
   for (auto& b : bubbles) bubbleDraw(b);
 }

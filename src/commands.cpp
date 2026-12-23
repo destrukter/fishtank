@@ -1,0 +1,118 @@
+#include "commands.h"
+#include "display.h"
+#include "scene.h"
+
+namespace {
+int bright = 80;
+String lastMsg = "ready";
+
+// Parse a fish index from the token; returns -1 if invalid.
+int fishIndex(const char* tok) {
+  if (!tok || !isdigit((unsigned char)tok[0]) || tok[1]) return -1;
+  int i = tok[0] - '0';
+  return i < scene::fishCount() ? i : -1;
+}
+
+bool parseInt(const char* tok, int lo, int hi, int& out) {
+  if (!tok || !*tok) return false;
+  char* end;
+  long v = strtol(tok, &end, 10);
+  if (*end || v < lo || v > hi) return false;
+  out = (int)v;
+  return true;
+}
+
+String jsonEscape(const char* s) {
+  String o;
+  for (; *s; ++s) {
+    unsigned char c = *s;
+    if (c == '"' || c == '\\') { o += '\\'; o += (char)c; }
+    else if (c < 0x20) o += ' ';
+    else o += (char)c;
+  }
+  return o;
+}
+
+String exec(char* line) {
+  char* save;
+  char* cmd = strtok_r(line, " ", &save);
+  if (!cmd) return "err empty";
+
+  if (!strcmp(cmd, "feed")) {
+    char* a = strtok_r(nullptr, " ", &save);
+    int n = 4;
+    if (a && !parseInt(a, 1, 10, n)) return "err feed: count 1-10";
+    return "ok dropped " + String(scene::feed(n));
+  }
+  if (!strcmp(cmd, "bright")) {
+    int v;
+    if (!parseInt(strtok_r(nullptr, " ", &save), 0, 100, v)) return "err bright: 0-100";
+    bright = v;
+    lcd::brightness(bright);
+    return "ok bright " + String(bright);
+  }
+  if (!strcmp(cmd, "name")) {
+    int i = fishIndex(strtok_r(nullptr, " ", &save));
+    char* rest = save;                       // everything after the index
+    while (rest && *rest == ' ') ++rest;
+    if (i < 0) return "err name: fish 0-" + String(scene::fishCount() - 1);
+    if (!rest || !*rest) return "err name: missing text";
+    if (strlen(rest) > (size_t)scene::FISH_NAME_MAX) return "err name: max " + String(scene::FISH_NAME_MAX) + " chars";
+    scene::setFishName(i, rest);
+    return "ok name " + String(i);
+  }
+  if (!strcmp(cmd, "color")) {
+    int i = fishIndex(strtok_r(nullptr, " ", &save));
+    char* hex = strtok_r(nullptr, " ", &save);
+    if (i < 0) return "err color: fish 0-" + String(scene::fishCount() - 1);
+    char* end;
+    if (!hex || strlen(hex) != 6) return "err color: rrggbb";
+    uint32_t rgb = strtoul(hex, &end, 16);
+    if (*end) return "err color: rrggbb";
+    scene::setFishColor(i, rgb);
+    return "ok color " + String(i);
+  }
+  if (!strcmp(cmd, "size")) {
+    int i = fishIndex(strtok_r(nullptr, " ", &save)), v;
+    if (i < 0) return "err size: fish 0-" + String(scene::fishCount() - 1);
+    if (!parseInt(strtok_r(nullptr, " ", &save), scene::FISH_SIZE_MIN, scene::FISH_SIZE_MAX, v))
+      return "err size: " + String(scene::FISH_SIZE_MIN) + "-" + String(scene::FISH_SIZE_MAX);
+    scene::setFishSize(i, v);
+    return "ok size " + String(i);
+  }
+  if (!strcmp(cmd, "state")) return "ok " + commands::stateJson();
+  if (!strcmp(cmd, "help")) return "ok commands: feed [n], bright <0-100>, name <i> <text>, color <i> <rrggbb>, size <i> <n>, state";
+  return "err unknown command";
+}
+}  // namespace
+
+namespace commands {
+
+void begin() { lcd::brightness(bright); }
+
+int brightness() { return bright; }
+
+String run(const char* input) {
+  char line[129];
+  strncpy(line, input, sizeof line - 1);
+  line[sizeof line - 1] = 0;
+  // trim trailing whitespace / newlines
+  for (int n = strlen(line); n > 0 && isspace((unsigned char)line[n - 1]); --n) line[n - 1] = 0;
+  String reply = exec(line);
+  if (!reply.startsWith("ok {")) lastMsg = reply;
+  return reply;
+}
+
+String stateJson() {
+  String s = "{\"v\":1,\"bright\":" + String(bright) + ",\"msg\":\"" + jsonEscape(lastMsg.c_str()) + "\",\"fish\":[";
+  for (int i = 0; i < scene::fishCount(); ++i) {
+    char col[7];
+    snprintf(col, sizeof col, "%06x", (unsigned)scene::fishColor(i));
+    if (i) s += ',';
+    s += "{\"name\":\"" + jsonEscape(scene::fishName(i)) + "\",\"color\":\"" + col +
+         "\",\"size\":" + String(scene::fishSize(i)) + "}";
+  }
+  return s + "]}";
+}
+
+}  // namespace commands
