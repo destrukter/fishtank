@@ -42,7 +42,14 @@ directly after init and check that the offsets stay 0.
 ## Hardware: likely, NOT confirmed
 - The board looks like a HoloCubic clone. The pins come from https://github.com/ClimbSnail/HoloCubic_AIO
   (`AIO_Firmware_PIO/src/common.h`)
-- Motion sensor (probably MPU6050) on I2C, SDA 32 / SCL 33. Do an I2C scan before relying on it.
+
+## Motion sensor: confirmed (2026-12-24)
+- MPU6050 at I2C 0x68 (WHO_AM_I 0x68), SDA 32 / SCL 33. Lies flat: gravity on +Z (~1.10 g) at rest.
+- Stock firmware fed the fish on a double knock on the top (strings in the backup), and also
+  reacted to side knocks, hard knocks and tilt (> 30 deg).
+- A knock rings for ~200 ms (impact, then rebound with opposite sign): needs a 250 ms refractory.
+- Top knocks show on Z, front/back on Y. Left/right weaker on X; not yet mapped reliably.
+- Serial port can renumber (ttyUSB0 -> ttyUSB1); use /dev/serial/by-id/usb-1a86_USB_Serial-if00-port0
 
 Do not use GPIO 6-11, 16 or 17: they belong to the embedded flash.
 

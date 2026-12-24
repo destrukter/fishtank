@@ -54,7 +54,8 @@ const char* chipName(uint8_t who) {
 // 200 Hz: remove gravity with a low-pass, a tap is a short spike in what is left.
 void task(void*) {
   constexpr float DT = 0.005f;
-  constexpr uint32_t REFRACTORY_MS = 120, DOUBLE_MIN_MS = 120, DOUBLE_MAX_MS = 500;
+  // One knock rings for ~200 ms (impact, then a rebound the other way): ignore that as a second tap.
+  constexpr uint32_t REFRACTORY_MS = 250, DOUBLE_MIN_MS = 250, DOUBLE_MAX_MS = 700;
   float lx = 0, ly = 0, lz = 1;
   bool primed = false;
   uint32_t lastTap = 0, pendingTap = 0;
@@ -73,8 +74,11 @@ void task(void*) {
 
     if (peak > thresholdG && now - lastTap > REFRACTORY_MS) {
       // log the raw spike so we can learn which face was tapped
-      Serial.printf("[tap] peak=%.2fg d=(%+.2f %+.2f %+.2f) g=(%+.2f %+.2f %+.2f)\r\n",
-                    peak, dx, dy, dz, lx, ly, lz);
+      float ax = fabsf(dx), ay = fabsf(dy), az = fabsf(dz);
+      const char* axis = ax >= ay && ax >= az ? (dx > 0 ? "+X" : "-X")
+                       : ay >= az ? (dy > 0 ? "+Y" : "-Y") : (dz > 0 ? "+Z" : "-Z");
+      Serial.printf("[tap] t=%lu.%03lu axis=%s peak=%.2fg d=(%+.2f %+.2f %+.2f) g=(%+.2f %+.2f %+.2f)\r\n",
+                    now / 1000, now % 1000, axis, peak, dx, dy, dz, lx, ly, lz);
       lastPeak = peak;
       if (pendingTap && now - pendingTap >= DOUBLE_MIN_MS && now - pendingTap <= DOUBLE_MAX_MS) {
         imu::Event e = imu::DOUBLE_TAP;

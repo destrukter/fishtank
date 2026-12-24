@@ -116,7 +116,7 @@ String run(const char* input) {
   // trim trailing whitespace / newlines
   for (int n = strlen(line); n > 0 && isspace((unsigned char)line[n - 1]); --n) line[n - 1] = 0;
   String reply = exec(line);
-  if (!reply.startsWith("ok {")) lastMsg = reply;
+  if (strncmp(line, "state", 5) && strncmp(line, "imu", 3) && strncmp(line, "help", 4)) lastMsg = reply;
   return reply;
 }
 
