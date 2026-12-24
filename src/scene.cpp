@@ -363,6 +363,15 @@ void dogDraw() {
   xa = max(xa, 0); xb = min(xb, W - 1);
 
   const float invX = 1.0f / (fc * s), invS = 1.0f / s;
+  float pawCx[4], pawLift[4];   // paw positions depend only on the walk phase
+  {
+    const float pawX[4] = {-20, -11, 7, 15};
+    for (int i = 0; i < 4; ++i) {
+      float ph = fsin(d.gait + (i & 1 ? 3.14159f : 0) + (i < 2 ? 1.6f : 0));
+      pawCx[i] = pawX[i] + walking * ph * 3.0f;
+      pawLift[i] = walking * fmaxf(0, ph) * 1.5f;
+    }
+  }
   for (int sy = ya; sy <= yb; ++sy) {
     const float ly = (sy + 0.5f - baseY) * invS;
     for (int sx = xa; sx <= xb; ++sx) {
@@ -431,7 +440,7 @@ void dogDraw() {
       }
 
       // ---- body group (tilted when sitting) ----
-      if (!hit) {
+      if (!hit && ly > -58) {
         float px = lx + 4, py = ly + 10;                       // pivot near the hips
         float bx = px * ct - py * st - 4, by = px * st + py * ct - 10;
         // plume tail curling up over the back, wagging
@@ -462,11 +471,8 @@ void dogDraw() {
         }
         // paws peeking out under the hem, moving with the gait
         if (!hit && ly > -5) {
-          const float pawX[4] = {-20, -11, 7, 15};
           for (int i = 0; i < 4 && !hit; ++i) {
-            float step = walking * fsin(d.gait + (i & 1 ? 3.14159f : 0) + (i < 2 ? 1.6f : 0)) * 3.0f;
-            float lift = walking * fmaxf(0, fsin(d.gait + (i & 1 ? 3.14159f : 0) + (i < 2 ? 1.6f : 0))) * 1.5f;
-            float ex2 = (lx - pawX[i] - step) / 3.6f, ey2 = (ly + 2.0f + lift) / 2.3f;
+            float ex2 = (lx - pawCx[i]) * (1 / 3.6f), ey2 = (ly + 2.0f + pawLift[i]) * (1 / 2.3f);
             float dp = ex2 * ex2 + ey2 * ey2;
             if (dp < 1.0f) { c = fur((dp > 0.6f ? 0.7f : 0.92f) * turnDark); hit = true; }
           }
@@ -483,21 +489,37 @@ void dogDraw() {
 inline uint32_t hash32(uint32_t x) { x ^= x >> 16; x *= 0x7feb352d; x ^= x >> 15; x *= 0x846ca68b; x ^= x >> 16; return x; }
 constexpr int GRASS_TOP = H - 16;
 
+// The moon never changes: its coverage and glow are computed once.
+constexpr int MOON_X = 204, MOON_Y = 100, MOON_R = 15, MOON_BOX = 2 * (MOON_R + 8);
+uint8_t moonBody[MOON_BOX * MOON_BOX], moonGlow[MOON_BOX * MOON_BOX];
+
+void moonInit() {
+  for (int j = 0; j < MOON_BOX; ++j)
+    for (int i = 0; i < MOON_BOX; ++i) {
+      float dx = i + 0.5f - MOON_BOX / 2, dy = j + 0.5f - MOON_BOX / 2, d = sqrtf(dx * dx + dy * dy);
+      float ex = dx - 8, ey = dy + 5, d2 = sqrtf(ex * ex + ey * ey);
+      float body = 0, gl = 0;
+      if (d < MOON_R + 0.5f && d2 > MOON_R - 2) body = fminf(1, MOON_R + 0.5f - d) * fminf(1, d2 - MOON_R + 2.5f);
+      else if (d >= MOON_R) gl = 0.06f * expf(-(d - MOON_R) / 4);
+      moonBody[j * MOON_BOX + i] = (uint8_t)(body * 255 + 0.5f);
+      moonGlow[j * MOON_BOX + i] = (uint8_t)(gl * 255 * 4 + 0.5f);   // stored x4 for precision
+    }
+}
+
 void skyDraw() {
   for (int i = 0; i < 46; ++i) {   // twinkling stars
     uint32_t h = hash32(i * 7919 + 13);
     int x = h % W, y = (h >> 8) % 150;
     if (!inStrip(y)) continue;
-    float k = 0.25f + 0.3f * (0.5f + 0.5f * sinf(now * (1.0f + (h >> 20 & 7) * 0.3f) + i));
+    float k = 0.25f + 0.3f * (0.5f + 0.5f * fsin(now * (1.0f + (h >> 20 & 7) * 0.3f) + i));
     plot(x, y, shade({255, 255, 230}, k * (1 + (h >> 28 & 1))));
   }
-  const float mx = 204, my = 100, mr = 15;   // crescent moon (below the background clock)
-  for (int y = max(stripTop, (int)(my - mr - 8)); y <= min(stripTop + STRIP_H - 1, (int)(my + mr + 8)); ++y)
-    for (int x = (int)(mx - mr - 8); x <= (int)(mx + mr + 8); ++x) {
-      float dx = x + 0.5f - mx, dy = y + 0.5f - my, d = fsqrt(dx * dx + dy * dy);
-      float ex = dx - 8, ey = dy + 5, d2 = fsqrt(ex * ex + ey * ey);
-      if (d < mr + 0.5f && d2 > mr - 2) blend(x, y, {255, 240, 190}, fminf(1, mr + 0.5f - d) * fminf(1, d2 - mr + 2.5f));
-      else if (d >= mr) glow(x, y, {255, 240, 190}, 0.06f * fexpneg((d - mr) / 4));
+  const int x0 = MOON_X - MOON_BOX / 2, y0 = MOON_Y - MOON_BOX / 2;   // crescent moon
+  for (int y = max(stripTop, y0); y < min(stripTop + STRIP_H, y0 + MOON_BOX); ++y)
+    for (int i = 0; i < MOON_BOX; ++i) {
+      int k = (y - y0) * MOON_BOX + i;
+      if (moonBody[k]) blend(x0 + i, y, {255, 240, 190}, moonBody[k] * (1.0f / 255));
+      else if (moonGlow[k]) glow(x0 + i, y, {255, 240, 190}, moonGlow[k] * (1.0f / 1020));
     }
 }
 
@@ -527,39 +549,63 @@ void kennelDraw() {
     span(y, cx - 9, cx + 9, rgb(230, 210, 160));
 }
 
-void grassDraw() {
-  for (int y = max(stripTop, GRASS_TOP - 8); y < min(H, stripTop + STRIP_H); ++y)
-    for (int x = 0; x < W; ++x) {
-      uint32_t h = hash32(x * 31 + 7);
-      float blade = 3 + (h & 7);                                 // blade height above the lawn
-      float sway = fsin(now * 1.3f + x * 0.15f) * 0.8f;
-      if (y < GRASS_TOP) {
-        int bx = x - (int)(sway * (GRASS_TOP - y) / blade);
-        if (y >= GRASS_TOP - blade && (hash32(bx * 31 + 7) & 1))
-          plot(x, y, shade({60, 170, 70}, 0.5f + 0.4f * (GRASS_TOP - y) / blade));
-        continue;
-      }
-      float k = 0.5f - 0.25f * (y - GRASS_TOP) / 16.0f + 0.12f * ((hash32(x * 977 + y * 131) >> 28) / 15.0f);
-      plot(x, y, shade({40, 140, 50}, k));
+// Grass: blade layout and lawn texture are fixed, computed once; only the sway moves.
+constexpr int LAWN_ROWS = H - GRASS_TOP;
+uint8_t bladeH[W];          // blade height above the lawn, 0 = no blade in this column
+uint16_t lawn[LAWN_ROWS][W];
+float bladeSway[W];         // per frame, from prepareFrame()
+
+void grassInit() {
+  for (int x = 0; x < W; ++x) {
+    uint32_t h = hash32(x * 31 + 7);
+    bladeH[x] = (h & 1) ? 0 : 3 + (h >> 1 & 7);
+    for (int r = 0; r < LAWN_ROWS; ++r) {
+      float k = 0.5f - 0.25f * r / 16.0f + 0.12f * ((hash32(x * 977 + (GRASS_TOP + r) * 131) >> 28) / 15.0f);
+      lawn[r][x] = __builtin_bswap16(shade({40, 140, 50}, k));
     }
+  }
+}
+
+void grassPrepare() {
+  for (int x = 0; x < W; ++x) bladeSway[x] = fsin(now * 1.3f + x * 0.15f) * 0.8f;
+}
+
+void grassDraw() {
+  for (int y = max(stripTop, GRASS_TOP - 11); y < min(H, stripTop + STRIP_H); ++y) {
+    if (y >= GRASS_TOP) {                                       // lawn: copy the fixed texture
+      memcpy(buf + (y - stripTop) * W, lawn[y - GRASS_TOP], W * 2);
+      continue;
+    }
+    const int above = GRASS_TOP - y;
+    for (int x = 0; x < W; ++x) {                               // blades lean with the sway
+      int bh = bladeH[x];
+      if (bh < above) continue;
+      int bx = x + (int)(bladeSway[x] * above / bh);
+      plot(bx, y, shade({60, 170, 70}, 0.5f + 0.4f * above / bh));
+    }
+  }
 }
 
 void flowersDraw() {
   static const float FX[] = {150, 168, 212, 230};
   static const float FH[] = {18, 12, 22, 14};
   static const Rgb FC[] = {{255, 120, 180}, {255, 255, 255}, {120, 160, 255}, {255, 200, 80}};
+  static const float PX[5] = {0.0f, 2.85f, 1.76f, -1.76f, -2.85f};   // petal centers, radius 3
+  static const float PY[5] = {-3.0f, -0.93f, 2.43f, 2.43f, -0.93f};
   for (int i = 0; i < 4; ++i) {
-    float sway = sinf(now * 1.1f + i * 1.7f) * 1.5f;
+    float sway = fsin(now * 1.1f + i * 1.7f) * 1.5f;
     float topY = GRASS_TOP + 2 - FH[i], hx = FX[i] + sway;
+    if (topY - 6 >= stripTop + STRIP_H || GRASS_TOP + 2 < stripTop) continue;
     for (int y = (int)topY; y <= GRASS_TOP + 2; ++y)            // stem
       plot((int)(FX[i] + sway * (GRASS_TOP + 2 - y) / FH[i]), y, rgb(40, 130, 50));
-    for (int y = (int)topY - 5; y <= (int)topY + 5; ++y)          // five petals + center
-      for (int x = (int)hx - 5; x <= (int)hx + 5; ++x) {
-        float dx = x + 0.5f - hx, dy = y + 0.5f - topY, d = dx * dx + dy * dy;
-        if (d < 3.5f) plot(x, y, rgb(255, 220, 60));
-        else if (d < 20) {
-          float a = atan2f(dy, dx) * 5 / 2;                     // 5 lobes
-          if (d < 9 + 11 * fabsf(cosf(a))) plot(x, y, shade(FC[i], 0.9f));
+    const uint16_t petal = shade(FC[i], 0.9f), middle = rgb(255, 220, 60);
+    for (int y = max(stripTop, (int)topY - 6); y <= min(stripTop + STRIP_H - 1, (int)topY + 6); ++y)
+      for (int x = (int)hx - 6; x <= (int)hx + 6; ++x) {
+        float dx = x + 0.5f - hx, dy = y + 0.5f - topY;
+        if (dx * dx + dy * dy < 3.5f) { plot(x, y, middle); continue; }
+        for (int k = 0; k < 5; ++k) {
+          float ex = dx - PX[k], ey = dy - PY[k];
+          if (ex * ex + ey * ey < 6.5f) { plot(x, y, petal); break; }
         }
       }
   }
@@ -623,6 +669,8 @@ int feed(int n) {
 }
 
 void begin() {
+  moonInit();
+  grassInit();
   randomSeed(esp_random());
   for (int i = 0; i < NFISH; ++i) fishStart(fish[i], i);
   for (auto& b : bubbles) bubbleSpawn(b, true);
@@ -667,7 +715,10 @@ void update(float dt) {
   }
 }
 
-void prepareFrame() { clockface::prepare(); }
+void prepareFrame() {
+  clockface::prepare();
+  if (mode == DOG) grassPrepare();
+}
 
 void render(int top, uint16_t* out) {
   gfx::buf = out;
