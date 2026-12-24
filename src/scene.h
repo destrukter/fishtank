@@ -15,6 +15,8 @@ void setMode(Mode m);
 Mode getMode();
 void setOverlay(bool on);     // show the time behind the fish / the dog
 bool getOverlay();
+bool setSky(const char* mode);   // dog garden: "auto" (follows the time), "day" or "night"
+const char* getSky();
 void tap();                   // single knock: fish dart away, the dog hops
 void update(float dt);        // advance the animation by dt seconds
 bool needsFrame();            // false while the clock shows the same second

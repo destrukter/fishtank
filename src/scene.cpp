@@ -489,9 +489,38 @@ void dogDraw() {
 inline uint32_t hash32(uint32_t x) { x ^= x >> 16; x *= 0x7feb352d; x ^= x >> 15; x *= 0x846ca68b; x ^= x >> 16; return x; }
 constexpr int GRASS_TOP = H - 16;
 
-// The moon never changes: its coverage and glow are computed once.
-constexpr int MOON_X = 204, MOON_Y = 100, MOON_R = 15, MOON_BOX = 2 * (MOON_R + 8);
+// ---- day and night: follows the local time once the app has set it ----
+// daylight: 0 night .. 1 day, fades over 6-7 h and 19-20 h. Sun arcs over the sky 6-20 h,
+// the moon 19-7 h. Bright areas stop looking transparent in the cube, so the day sky stays dark.
+enum SkyMode { SKY_AUTO, SKY_DAY, SKY_NIGHT };
+SkyMode skyMode = SKY_AUTO;
+float daylight = 0, sunX = -100, sunY = 0, moonX = 204, moonY = 100, sunA = 0, moonA = 1;
+
+void skyPrepare() {
+  float m;
+  bool known = clockface::localMinutes(m);
+  if (skyMode == SKY_DAY || (skyMode == SKY_AUTO && !known)) m = skyMode == SKY_DAY ? 13 * 60 : 0;
+  if (skyMode == SKY_NIGHT) m = 0;
+  auto ramp = [](float v, float a, float b) { return v <= a ? 0.0f : v >= b ? 1.0f : (v - a) / (b - a); };
+  daylight = ramp(m, 360, 420) * (1 - ramp(m, 1140, 1200));
+  // arcs: x from left to right, rising from behind the grass, highest at noon / midnight
+  // (kept below the background clock); the grass hides them at both ends
+  const float low = GRASS_TOP + 16, high = 92;
+  float sf = (m - 360) / 840.0f;                                    // 6:00 .. 20:00
+  sunA = sf > -0.02f && sf < 1.02f ? 1 : 0;
+  sunX = 18 + 204 * sf;
+  sunY = low - (low - high) * fsin(3.14159f * fminf(fmaxf(sf, 0), 1));
+  float nf = (m >= 1140 ? m - 1140 : m + 300) / 720.0f;              // 19:00 .. 7:00
+  moonA = (nf > -0.02f && nf < 1.02f ? 1 : 0) * (1 - daylight * 0.6f);
+  moonX = 18 + 204 * nf;
+  moonY = low - (low - high) * fsin(3.14159f * fminf(fmaxf(nf, 0), 1));
+}
+
+// Sun and moon never change shape: coverage and glow are computed once.
+constexpr int MOON_R = 15, MOON_BOX = 2 * (MOON_R + 8);
+constexpr int SUN_R = 13, SUN_BOX = 2 * (SUN_R + 14);
 uint8_t moonBody[MOON_BOX * MOON_BOX], moonGlow[MOON_BOX * MOON_BOX];
+uint8_t sunBody[SUN_BOX * SUN_BOX], sunGlow[SUN_BOX * SUN_BOX];
 
 void moonInit() {
   for (int j = 0; j < MOON_BOX; ++j)
@@ -504,24 +533,98 @@ void moonInit() {
       moonBody[j * MOON_BOX + i] = (uint8_t)(body * 255 + 0.5f);
       moonGlow[j * MOON_BOX + i] = (uint8_t)(gl * 255 * 4 + 0.5f);   // stored x4 for precision
     }
+  for (int j = 0; j < SUN_BOX; ++j)
+    for (int i = 0; i < SUN_BOX; ++i) {
+      float dx = i + 0.5f - SUN_BOX / 2, dy = j + 0.5f - SUN_BOX / 2, d = sqrtf(dx * dx + dy * dy);
+      float ang = atan2f(dy, dx);
+      float rays = 0.5f + 0.5f * cosf(ang * 12);                    // 12 soft rays in the halo
+      float body = d < SUN_R + 0.5f ? fminf(1, SUN_R + 0.5f - d) : 0;
+      float gl = d >= SUN_R ? (0.35f * expf(-(d - SUN_R) / 3) + 0.25f * rays * expf(-(d - SUN_R) / 7)) : 0;
+      sunBody[j * SUN_BOX + i] = (uint8_t)(body * 255 + 0.5f);
+      sunGlow[j * SUN_BOX + i] = (uint8_t)(fminf(gl, 1) * 255 + 0.5f);
+    }
+}
+
+void spriteDraw(const uint8_t* body, const uint8_t* glw, int box, float cx, float cy, Rgb cb, Rgb cg,
+                float a, float glowScale) {
+  if (a <= 0.01f) return;
+  const int x0 = (int)cx - box / 2, y0 = (int)cy - box / 2;
+  for (int y = max(stripTop, y0); y < min(min(stripTop + STRIP_H, y0 + box), GRASS_TOP); ++y)
+    for (int i = 0; i < box; ++i) {
+      int k = (y - y0) * box + i;
+      if (body[k]) blend(x0 + i, y, cb, body[k] * (a / 255));
+      else if (glw[k]) glow(x0 + i, y, cg, glw[k] * (a * glowScale / 255));
+    }
 }
 
 void skyDraw() {
-  for (int i = 0; i < 46; ++i) {   // twinkling stars
-    uint32_t h = hash32(i * 7919 + 13);
-    int x = h % W, y = (h >> 8) % 150;
-    if (!inStrip(y)) continue;
-    float k = 0.25f + 0.3f * (0.5f + 0.5f * fsin(now * (1.0f + (h >> 20 & 7) * 0.3f) + i));
-    plot(x, y, shade({255, 255, 230}, k * (1 + (h >> 28 & 1))));
-  }
-  const int x0 = MOON_X - MOON_BOX / 2, y0 = MOON_Y - MOON_BOX / 2;   // crescent moon
-  for (int y = max(stripTop, y0); y < min(stripTop + STRIP_H, y0 + MOON_BOX); ++y)
-    for (int i = 0; i < MOON_BOX; ++i) {
-      int k = (y - y0) * MOON_BOX + i;
-      if (moonBody[k]) blend(x0 + i, y, {255, 240, 190}, moonBody[k] * (1.0f / 255));
-      else if (moonGlow[k]) glow(x0 + i, y, {255, 240, 190}, moonGlow[k] * (1.0f / 1020));
+  if (daylight > 0.01f) {                                           // dark blue day sky
+    for (int y = max(stripTop, 0); y < min(stripTop + STRIP_H, GRASS_TOP); ++y) {
+      float t = y / (float)GRASS_TOP;
+      span(y, 0, W - 1, shade({(float)(10 + 30 * t), (float)(40 + 50 * t), (float)(95 + 45 * t)}, daylight * 0.75f));
     }
+  }
+  const float night = 1 - daylight;
+  if (night > 0.05f)
+    for (int i = 0; i < 46; ++i) {   // twinkling stars
+      uint32_t h = hash32(i * 7919 + 13);
+      int x = h % W, y = (h >> 8) % 150;
+      if (!inStrip(y)) continue;
+      float k = 0.25f + 0.3f * (0.5f + 0.5f * fsin(now * (1.0f + (h >> 20 & 7) * 0.3f) + i));
+      blend(x, y, {255, 255, 230}, fminf(1, k * (1 + (h >> 28 & 1))) * night);
+    }
+  spriteDraw(moonBody, moonGlow, MOON_BOX, moonX, moonY, {255, 240, 190}, {255, 240, 190}, moonA, 0.25f);
+  // the sun turns orange near the horizon
+  float low = 1 - fminf(1, fmaxf(0, GRASS_TOP - sunY) / 70.0f);
+  Rgb sc = {255, 230 - 90 * low, 120 - 90 * low};
+  spriteDraw(sunBody, sunGlow, SUN_BOX, sunX, sunY, sc, sc, sunA, 1.0f);
 }
+
+// ---- clouds and butterflies, by day ----
+struct Cloud { float x, y, speed, size; };
+Cloud clouds[] = {{40, 40, 4.0f, 1.0f}, {170, 62, 2.6f, 0.75f}};
+
+void cloudsDraw() {
+  if (daylight < 0.02f) return;
+  static const float CX[5] = {-14, -5, 6, 15, 1}, CY[5] = {2, -5, -7, 1, 4}, CR[5] = {8, 10, 11, 8, 9};
+  for (auto& c : clouds) {
+    float x = fmodf(c.x + now * c.speed, W + 80) - 40;
+    for (int y = max(stripTop, (int)(c.y - 20 * c.size)); y <= min(stripTop + STRIP_H - 1, (int)(c.y + 14 * c.size)); ++y)
+      for (int px = (int)(x - 28 * c.size); px <= (int)(x + 28 * c.size); ++px) {
+        float dx = (px + 0.5f - x) / c.size, dy = (y + 0.5f - c.y) / c.size;
+        float best = 0;
+        for (int k = 0; k < 5; ++k) {
+          float ex = dx - CX[k], ey = dy - CY[k], e = CR[k] - fsqrt(ex * ex + ey * ey);
+          if (e > best) best = e;
+        }
+        if (best > 0) blend(px, y, {235, 240, 250}, fminf(1, best * 0.6f) * 0.8f * daylight * (0.8f + 0.2f * (dy < 0)));
+      }
+  }
+}
+
+struct Butterfly { float x0, y0, ax, ay, fx, fy, phase; Rgb wing; };
+Butterfly butterflies[] = {
+  {90, 150, 55, 22, 0.07f, 0.13f, 0, {255, 150, 40}},
+  {180, 130, 35, 28, 0.09f, 0.11f, 2, {120, 190, 255}},
+};
+
+void butterfliesDraw() {
+  if (daylight < 0.05f) return;
+  for (auto& b : butterflies) {
+    float x = b.x0 + b.ax * fsin(now * b.fx * 6.28f + b.phase), y = b.y0 + b.ay * fsin(now * b.fy * 6.28f + b.phase * 1.7f);
+    y += fsin(now * 9 + b.phase) * 1.5f;                           // fluttering bob
+    float flap = 0.25f + 0.75f * fabsf(fsin(now * 14 + b.phase));  // wing width
+    for (int py = max(stripTop, (int)y - 6); py <= min(stripTop + STRIP_H - 1, (int)y + 6); ++py)
+      for (int px = (int)x - 8; px <= (int)x + 8; ++px) {
+        float dx = px + 0.5f - x, dy = py + 0.5f - y;
+        if (fabsf(dx) < 0.8f && fabsf(dy) < 3.5f) { blend(px, py, {40, 25, 20}, daylight); continue; }   // body
+        float wx = (fabsf(dx) - 3.2f * flap) / (3.4f * flap + 0.4f);
+        float upper = wx * wx + (dy + 1.8f) * (dy + 1.8f) / 9.0f, lower = wx * wx * 1.6f + (dy - 2.2f) * (dy - 2.2f) / 4.5f;
+        if (upper < 1 || lower < 1) blend(px, py, b.wing, daylight * (upper < 0.35f ? 0.75f : 1.0f));
+      }
+  }
+}
+
 
 void kennelDraw() {
   const int x0 = 12, x1 = 76, base = GRASS_TOP + 4, wallTop = base - 42, apex = base - 66, cx = (x0 + x1) / 2;
@@ -621,7 +724,7 @@ Firefly flies[] = {
 void firefliesDraw() {
   for (auto& f : flies) {
     float x = f.x0 + f.ax * sinf(now * f.fx * 6.28f + f.phase), y = f.y0 + f.ay * sinf(now * f.fy * 6.28f + f.phase * 1.3f);
-    float pulse = 0.5f + 0.5f * sinf(now * 2.2f + f.phase * 2);
+    float pulse = (0.5f + 0.5f * fsin(now * 2.2f + f.phase * 2)) * (1 - daylight);
     if (pulse < 0.15f) continue;
     for (int py = max(stripTop, (int)y - 6); py <= min(stripTop + STRIP_H - 1, (int)y + 6); ++py)
       for (int px = (int)x - 6; px <= (int)x + 6; ++px) {
@@ -685,6 +788,15 @@ void setMode(Mode m) {
 }
 Mode getMode() { return mode; }
 
+bool setSky(const char* m) {
+  if (!strcmp(m, "auto")) skyMode = SKY_AUTO;
+  else if (!strcmp(m, "day")) skyMode = SKY_DAY;
+  else if (!strcmp(m, "night")) skyMode = SKY_NIGHT;
+  else return false;
+  return true;
+}
+const char* getSky() { return skyMode == SKY_AUTO ? "auto" : skyMode == SKY_DAY ? "day" : "night"; }
+
 bool needsFrame() { return mode != CLOCK || clockface::needsRedraw(); }
 void frameDone() { if (mode == CLOCK) clockface::drawn(); }
 void setOverlay(bool on) { overlay = on; }
@@ -717,7 +829,7 @@ void update(float dt) {
 
 void prepareFrame() {
   clockface::prepare();
-  if (mode == DOG) grassPrepare();
+  if (mode == DOG) { grassPrepare(); skyPrepare(); }
 }
 
 void render(int top, uint16_t* out) {
@@ -738,13 +850,14 @@ void render(int top, uint16_t* out) {
       break;
     case DOG:
       if (part(1)) skyDraw();
+      if (part(1)) cloudsDraw();
       if (overlay && part(0)) clockface::drawOverlay();
       if (part(2)) kennelDraw();
       if (part(3)) flowersDraw();
       if (part(4)) grassDraw();
       if (part(5)) for (auto& p : pellets) pelletDraw(p);
       if (part(6)) dogDraw();
-      if (part(7)) firefliesDraw();
+      if (part(7)) { firefliesDraw(); butterfliesDraw(); }
       break;
   }
 }
@@ -752,7 +865,7 @@ void render(int top, uint16_t* out) {
 String profile() {
   static const char* const NAMES[3][8] = {
     {"overlay", "weeds", "ground", "food", "fish", "bubbles", nullptr, nullptr},
-    {"overlay", "sky", "kennel", "flowers", "grass", "food", "dog", "fireflies"},
+    {"overlay", "sky+clouds", "kennel", "flowers", "grass", "food", "dog", "flies"},
     {"clock", nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr},
   };
   uint16_t* tmp = (uint16_t*)malloc(W * STRIP_H * 2);

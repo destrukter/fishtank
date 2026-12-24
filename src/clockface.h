@@ -21,6 +21,7 @@ uint32_t color();
 // The ESP32 has no battery clock: the phone app sends the time on every connect.
 void setTime(time_t epochUtc, int offsetMinutes);
 bool timeValid();
+bool localMinutes(float& minutesSinceMidnight);   // false until the time is set
 
 void draw(float now);          // full-screen clock in the current style
 // The full-screen clock only changes once a second: the screen keeps its picture in between.

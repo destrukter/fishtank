@@ -124,6 +124,11 @@ String exec(char* line) {
     clockface::setColor(rgb);
     return "ok clockcolor";
   }
+  if (!strcmp(cmd, "sky")) {
+    char* a = strtok_r(nullptr, " ", &save);
+    if (!a || !scene::setSky(a)) return "err sky: auto, day or night";
+    return String("ok sky ") + a;
+  }
   if (!strcmp(cmd, "overlay")) {
     char* a = strtok_r(nullptr, " ", &save);
     if (a && !strcmp(a, "on")) scene::setOverlay(true);
@@ -178,6 +183,7 @@ String stateJson() {
   String s = "{\"v\":2,\"mode\":\"" + String(MODES[scene::getMode()]) +
              "\",\"clock\":\"" + clockface::styleName(clockface::style()) +
              "\",\"text\":\"" + jsonEscape(clockface::text()) + "\",\"ccolor\":\"" + ccol +
+             "\",\"sky\":\"" + scene::getSky() +
              "\",\"overlay\":" + (scene::getOverlay() ? "true" : "false") +
              ",\"timeset\":" + (clockface::timeValid() ? "true" : "false") +
              "\",\"imu\":" + String(imu::present() ? "true" : "false") + ",\"bright\":" + String(bright) + ",\"msg\":\"" + jsonEscape(lastMsg.substring(0, 48).c_str()) + "\",\"fish\":[";

@@ -341,6 +341,13 @@ void setTime(time_t epochUtc, int offsetMinutes) {
 }
 bool timeValid() { return timeSet; }
 
+bool localMinutes(float& m) {
+  struct tm t;
+  if (!localTime(t)) return false;
+  m = t.tm_hour * 60 + t.tm_min + t.tm_sec / 60.0f;
+  return true;
+}
+
 void invalidate() { dirty = true; }
 
 bool needsRedraw() {
