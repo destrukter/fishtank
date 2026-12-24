@@ -83,7 +83,12 @@ public class MainActivity extends Activity {
 
     // UI
     TextView status, message;
-    Button connectBtn, fishBtn, dogBtn;
+    Button connectBtn, fishBtn, dogBtn, clockBtn, overlayBtn;
+    LinearLayout clockCard;
+    EditText clockText;
+    final List<Button> styleBtns = new ArrayList<>();
+    final List<View> clockSwatches = new ArrayList<>();
+    boolean timeSynced, overlayOn;
     SeekBar brightBar, tapBar;
     TextView brightLabel, tapLabel;
     LinearLayout controls, fishCards;
@@ -199,6 +204,7 @@ public class MainActivity extends Activity {
         if (gatt != null) { gatt.disconnect(); gatt.close(); gatt = null; }
         ops.clear();
         busy = false;
+        timeSynced = false;
         setConnected(false, "Disconnected");
     }
 
@@ -228,6 +234,7 @@ public class MainActivity extends Activity {
                     gatt = null;
                     ops.clear();
                     busy = false;
+                    timeSynced = false;
                     setConnected(false, st == 0 ? "Disconnected" : "Connection lost (" + st + ")");
                 }
             });
@@ -317,9 +324,17 @@ public class MainActivity extends Activity {
         try {
             applyState(new JSONObject(new String(value, StandardCharsets.UTF_8)));
             setConnected(true, "Connected to " + gatt.getDevice().getName());
+            if (!timeSynced) { timeSynced = true; syncTime(); }
         } catch (Exception e) {
             setStatus("Could not read the tank's state");
         }
+    }
+
+    // The tank has no battery clock: give it the phone's time and time zone on every connect.
+    void syncTime() {
+        long now = System.currentTimeMillis();
+        int offsetMin = java.util.TimeZone.getDefault().getOffset(now) / 60000;
+        send("time " + (now / 1000) + " " + offsetMin);
     }
 
     void send(String command) {
@@ -362,7 +377,18 @@ public class MainActivity extends Activity {
             mode = s.optString("mode", "fish");
             styleToggle(fishBtn, mode.equals("fish"));
             styleToggle(dogBtn, mode.equals("dog"));
+            styleToggle(clockBtn, mode.equals("clock"));
             fishCards.setVisibility(mode.equals("fish") ? View.VISIBLE : View.GONE);
+            clockCard.setVisibility(mode.equals("clock") ? View.VISIBLE : View.GONE);
+            overlayBtn.setVisibility(mode.equals("clock") ? View.GONE : View.VISIBLE);
+            String cs = s.optString("clock", "digital");
+            for (Button b : styleBtns) styleToggle(b, b.getTag().equals(cs));
+            if (!clockText.hasFocus()) clockText.setText(s.optString("text", ""));
+            String cc = s.optString("ccolor", "");
+            for (View sw : clockSwatches) markSwatch(sw, sw.getTag().equals(cc));
+            overlayOn = s.optBoolean("overlay", false);
+            overlayBtn.setText(overlayOn ? "Time in background: ON" : "Time in background: OFF");
+            styleToggle(overlayBtn, overlayOn);
             int b = s.optInt("bright", 80);
             brightBar.setProgress(b);
             brightLabel.setText(b + " %");
@@ -501,15 +527,25 @@ public class MainActivity extends Activity {
         // what lives in the tank
         LinearLayout tank = card("IN THE TANK");
         LinearLayout modes = row();
-        fishBtn = button("🐟  Fish", ACCENT, v -> send("mode fish"));
-        dogBtn = button("🐶  Dog", ACCENT, v -> send("mode dog"));
+        fishBtn = button("🐟 Fish", ACCENT, v -> send("mode fish"));
+        dogBtn = button("🐶 Dog", ACCENT, v -> send("mode dog"));
+        clockBtn = button("🕒 Clock", ACCENT, v -> send("mode clock"));
         modes.addView(fishBtn, weight(1, 0));
-        modes.addView(new View(this), new LinearLayout.LayoutParams(dp(10), 1));
+        modes.addView(new View(this), new LinearLayout.LayoutParams(dp(8), 1));
         modes.addView(dogBtn, weight(1, 0));
+        modes.addView(new View(this), new LinearLayout.LayoutParams(dp(8), 1));
+        modes.addView(clockBtn, weight(1, 0));
         tank.addView(modes);
         styleToggle(fishBtn, true);
         styleToggle(dogBtn, false);
+        styleToggle(clockBtn, false);
+        overlayBtn = button("Time in background: OFF", ACCENT, v -> send(overlayOn ? "overlay off" : "overlay on"));
+        LinearLayout.LayoutParams op = new LinearLayout.LayoutParams(-1, dp(48));
+        op.setMargins(0, dp(10), 0, 0);
+        tank.addView(overlayBtn, op);
+        styleToggle(overlayBtn, false);
         controls.addView(tank);
+        buildClockCard();
 
         // food and knocks
         LinearLayout food = card("FOOD");
@@ -578,6 +614,80 @@ public class MainActivity extends Activity {
         controls.addView(message);
 
         setContentView(scroll);
+    }
+
+    void buildClockCard() {
+        clockCard = card("CLOCK STYLE");
+        String[][] styles = {{"digital", "Digital"}, {"analog", "Analog"}, {"neon", "Neon"},
+                {"matrix", "Dot matrix"}, {"text", "Custom text"}};
+        LinearLayout r = null;
+        for (int i = 0; i < styles.length; i++) {
+            if (i % 3 == 0) {
+                r = row();
+                r.setPadding(0, i == 0 ? 0 : dp(8), 0, 0);
+                clockCard.addView(r);
+            }
+            String key = styles[i][0];
+            Button b = button(styles[i][1], ACCENT, v -> send("clock " + key));
+            b.setTag(key);
+            b.setTextSize(14);
+            LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0, dp(46), 1);
+            p.setMargins(i % 3 == 0 ? 0 : dp(4), 0, i % 3 == 2 ? 0 : dp(4), 0);
+            r.addView(b, p);
+            styleToggle(b, false);
+            styleBtns.add(b);
+        }
+        if (styles.length % 3 != 0) r.addView(new View(this), new LinearLayout.LayoutParams(0, 1, 3 - styles.length % 3));
+
+        TextView tl = text("Custom text (shown instead of the time)", 13, DIM, false);
+        tl.setPadding(0, dp(14), 0, dp(6));
+        clockCard.addView(tl);
+        LinearLayout tr = row();
+        clockText = new EditText(this);
+        clockText.setSingleLine(true);
+        clockText.setTextColor(TEXT);
+        clockText.setHintTextColor(DIM);
+        clockText.setHint("Your text");
+        clockText.setFilters(new InputFilter[]{new InputFilter.LengthFilter(40)});
+        clockText.setImeOptions(EditorInfo.IME_ACTION_DONE);
+        clockText.setBackground(rounded(0xFF0F1630, 12));
+        clockText.setPadding(dp(12), 0, dp(12), 0);
+        clockText.setOnEditorActionListener((v, action, ev) -> { showText(); return false; });
+        tr.addView(clockText, weight(1, 0));
+        tr.addView(new View(this), new LinearLayout.LayoutParams(dp(10), 1));
+        tr.addView(button("Show", ACCENT2, v -> showText()), new LinearLayout.LayoutParams(dp(90), dp(52)));
+        clockCard.addView(tr);
+
+        TextView cl = text("Color", 13, DIM, false);
+        cl.setPadding(0, dp(14), 0, dp(6));
+        clockCard.addView(cl);
+        LinearLayout sw = row();
+        for (String hex : PALETTE) {
+            View v = new View(this);
+            v.setTag(hex);
+            markSwatch(v, false);
+            v.setOnClickListener(x -> send("clockcolor " + hex));
+            LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0, dp(30), 1);
+            p.setMargins(dp(3), 0, dp(3), 0);
+            sw.addView(v, p);
+            clockSwatches.add(v);
+        }
+        clockCard.addView(sw);
+        TextView hint = text("The color is also used for the time in the background.", 13, DIM, false);
+        hint.setPadding(0, dp(8), 0, 0);
+        clockCard.addView(hint);
+        clockCard.setVisibility(View.GONE);
+        controls.addView(clockCard);
+    }
+
+    void showText() {
+        String t = clockText.getText().toString().trim();
+        if (t.isEmpty()) return;
+        // the tank stores at most 40 bytes of UTF-8 (umlauts take two)
+        while (t.getBytes(StandardCharsets.UTF_8).length > 40) t = t.substring(0, t.length() - 1);
+        clockText.clearFocus();
+        send("text " + t);
+        send("clock text");
     }
 
     void addFishCard(int i) {
