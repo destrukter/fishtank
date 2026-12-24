@@ -7,6 +7,11 @@ constexpr uint8_t REG_SMPLRT_DIV = 0x19, REG_CONFIG = 0x1A, REG_GYRO_CONFIG = 0x
                   REG_ACCEL_CONFIG = 0x1C, REG_ACCEL_XOUT_H = 0x3B, REG_PWR_MGMT_1 = 0x6B,
                   REG_WHO_AM_I = 0x75;
 constexpr float ACCEL_LSB_PER_G = 8192.0f;   // +-4 g range
+constexpr float GYRO_LSB_PER_DPS = 65.5f;    // +-500 deg/s range
+// Movement guard: picking up, tilting or sliding the tank must not count as knocks.
+constexpr float MOVE_GYRO_DPS = 30.0f;       // smoothed rotation rate that means "being moved"
+constexpr float MOVE_SHAKE_G = 0.10f;        // smoothed gravity-free acceleration that means "being moved"
+constexpr uint32_t MOVE_HOLD_MS = 800;       // stay deaf this long after the movement stops
 
 uint8_t addr = 0;
 volatile float thresholdG = 0.30f;
@@ -15,6 +20,9 @@ QueueHandle_t events;
 // latest values, written by the sensor task (single floats: no torn reads on ESP32)
 volatile float gx = 0, gy = 0, gz = 1;   // low-passed gravity
 volatile float lastPeak = 0;
+volatile float gyroSmooth = 0, shakeSmooth = 0;
+volatile bool moving = false;
+float biasX = 0, biasY = 0, biasZ = 0;       // gyro zero offsets, measured at boot
 
 bool writeReg(uint8_t reg, uint8_t val) {
   Wire.beginTransmission(addr);
@@ -32,13 +40,30 @@ bool readRegs(uint8_t reg, uint8_t* out, size_t n) {
   return true;
 }
 
-bool readAccel(float& x, float& y, float& z) {
-  uint8_t b[6];
-  if (!readRegs(REG_ACCEL_XOUT_H, b, 6)) return false;
+// Accelerometer (g) and gyro (deg/s, raw, without bias correction) in one burst read.
+bool readMotion(float& x, float& y, float& z, float& wx, float& wy, float& wz) {
+  uint8_t b[14];
+  if (!readRegs(REG_ACCEL_XOUT_H, b, 14)) return false;
   x = (int16_t)(b[0] << 8 | b[1]) / ACCEL_LSB_PER_G;
   y = (int16_t)(b[2] << 8 | b[3]) / ACCEL_LSB_PER_G;
   z = (int16_t)(b[4] << 8 | b[5]) / ACCEL_LSB_PER_G;
+  wx = (int16_t)(b[8] << 8 | b[9]) / GYRO_LSB_PER_DPS;     // bytes 6-7 are the temperature
+  wy = (int16_t)(b[10] << 8 | b[11]) / GYRO_LSB_PER_DPS;
+  wz = (int16_t)(b[12] << 8 | b[13]) / GYRO_LSB_PER_DPS;
   return true;
+}
+
+// Average the gyro for half a second at boot (the tank is assumed to stand still).
+void calibrateGyro() {
+  float sx = 0, sy = 0, sz = 0;
+  int n = 0;
+  for (int i = 0; i < 100; ++i, delay(5)) {
+    float x, y, z, wx, wy, wz;
+    if (!readMotion(x, y, z, wx, wy, wz)) continue;
+    sx += wx; sy += wy; sz += wz; ++n;
+  }
+  if (n) { biasX = sx / n; biasY = sy / n; biasZ = sz / n; }
+  Serial.printf("imu: gyro bias (%.1f %.1f %.1f) deg/s from %d samples\r\n", biasX, biasY, biasZ, n);
 }
 
 const char* chipName(uint8_t who) {
@@ -58,12 +83,13 @@ void task(void*) {
   constexpr uint32_t REFRACTORY_MS = 250, DOUBLE_MIN_MS = 250, DOUBLE_MAX_MS = 700;
   float lx = 0, ly = 0, lz = 1;
   bool primed = false;
-  uint32_t lastTap = 0, pendingTap = 0;
+  uint32_t lastTap = 0, pendingTap = 0, movingUntil = 0;
   TickType_t wake = xTaskGetTickCount();
   for (;;) {
     vTaskDelayUntil(&wake, pdMS_TO_TICKS(5));
-    float x, y, z;
-    if (!readAccel(x, y, z)) continue;
+    float x, y, z, wx, wy, wz;
+    if (!readMotion(x, y, z, wx, wy, wz)) continue;
+    wx -= biasX; wy -= biasY; wz -= biasZ;
     if (!primed) { lx = x; ly = y; lz = z; primed = true; }
     const float k = DT / 0.5f;                       // 0.5 s time constant
     lx += (x - lx) * k; ly += (y - ly) * k; lz += (z - lz) * k;
@@ -71,6 +97,26 @@ void task(void*) {
     float dx = x - lx, dy = y - ly, dz = z - lz;
     float peak = sqrtf(dx * dx + dy * dy + dz * dz);
     uint32_t now = millis();
+
+    // A knock is a ~50 ms blip; handling the tank rotates it or shakes it for much longer.
+    const float km = DT / 0.3f;                      // 0.3 s smoothing
+    float rate = sqrtf(wx * wx + wy * wy + wz * wz);
+    if (now - lastTap > REFRACTORY_MS + 50) {        // a knock's own ringing is not movement
+      gyroSmooth += (rate - gyroSmooth) * km;
+      shakeSmooth += (peak - shakeSmooth) * km;
+    }
+    if (gyroSmooth > MOVE_GYRO_DPS || shakeSmooth > MOVE_SHAKE_G) movingUntil = now + MOVE_HOLD_MS;
+    bool nowMoving = (int32_t)(movingUntil - now) > 0;
+    if (nowMoving != moving) {
+      moving = nowMoving;
+      Serial.printf("[imu] %s (gyro=%.0f deg/s shake=%.2fg)\r\n", moving ? "moving: knocks ignored" : "still again",
+                    (float)gyroSmooth, (float)shakeSmooth);
+    }
+    if (moving) {                                    // forget anything half-detected
+      pendingTap = 0;
+      if (peak > thresholdG) lastTap = now;
+      continue;
+    }
 
     if (peak > thresholdG && now - lastTap > REFRACTORY_MS) {
       // log the raw spike so we can learn which face was tapped
@@ -127,6 +173,7 @@ bool begin() {
          && writeReg(REG_GYRO_CONFIG, 0x08);          // +-500 deg/s
   delay(50);
   if (!ok) { Serial.println("imu: configuration failed"); addr = 0; return false; }
+  calibrateGyro();
   xTaskCreatePinnedToCore(task, "imu", 3072, nullptr, 2, nullptr, 0);
   return true;
 }
@@ -146,9 +193,9 @@ String status() {
   if (!addr) return "no sensor";
   float x = gx, y = gy, z = gz;
   float roll = atan2f(y, z) * 57.2958f, pitch = atan2f(-x, sqrtf(y * y + z * z)) * 57.2958f;
-  char s[128];
-  snprintf(s, sizeof s, "gravity=(%+.2f %+.2f %+.2f)g roll=%+.0f pitch=%+.0f last_peak=%.2fg threshold=%.2fg",
-           x, y, z, roll, pitch, (float)lastPeak, (float)thresholdG);
+  char s[176];
+  snprintf(s, sizeof s, "gravity=(%+.2f %+.2f %+.2f)g roll=%+.0f pitch=%+.0f gyro=%.0fdps %s last_peak=%.2fg threshold=%.2fg",
+           x, y, z, roll, pitch, (float)gyroSmooth, moving ? "MOVING" : "still", (float)lastPeak, (float)thresholdG);
   return s;
 }
 
