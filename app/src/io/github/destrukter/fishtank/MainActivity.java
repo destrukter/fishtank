@@ -108,6 +108,22 @@ public class MainActivity extends Activity {
     int coins, fishCount;
     boolean hasStarter, cacheRefreshed;
     TextView noFish, fishHeader, knockStatus;
+
+    // knock calibration: the tank records, the app tells you what to do
+    static final String[] CAL_STEPS = {"still", "top", "double", "side"};
+    static final int[] CAL_TARGET = {0, 6, 5, 8};
+    static final String[] CAL_TITLE = {"Keep the tank still", "Knock ONCE on top", "Knock TWICE on top",
+            "Knock once on a SIDE"};
+    static final String[] CAL_HELP = {
+            "Put the tank down and don't touch it. This measures how much it wobbles on its own.",
+            "One knock, the way you would to feed the fish. Wait for the counter to go up, then knock again.",
+            "Two quick knocks, like a double click. Wait about a second between the pairs.",
+            "One knock on a side. Use all four sides: left, right, front and back, two each."};
+    LinearLayout calPanel;
+    TextView calTitle, calHelp, calCounter, calResult;
+    Button calNext, calRedo, calStartBtn;
+    int calIndex = -1;           // step shown, -1 = not calibrating
+    boolean calWaitingResult;
     boolean applying;              // true while the UI is being filled from the tank's state
     long lastBrightSend;
     String mode = "fish";
@@ -451,6 +467,7 @@ public class MainActivity extends Activity {
             brightLabel.setText(b + " %");
             message.setText(s.optString("msg", ""));
             tapBar.setEnabled(s.optBoolean("imu", false));
+            applyCalibration(s);
             String k = s.optString("knock", "");
             knockStatus.setText(k.equals("ok") ? "● Knock sensor ready"
                     : k.equals("moving") ? "● The tank is moving: knocks are ignored until it stands still"
@@ -765,6 +782,14 @@ public class MainActivity extends Activity {
         sr.addView(new View(this), new LinearLayout.LayoutParams(dp(8), 1));
         sr.addView(button("Twice", 0xFFB9C3E6, v -> send("knock double")), weight(1, 0));
         sensor.addView(sr);
+        calStartBtn = button("🎯 Calibrate knocks", ACCENT, v -> startCalibration());
+        LinearLayout.LayoutParams cbp = new LinearLayout.LayoutParams(-1, dp(50));
+        cbp.setMargins(0, dp(10), 0, 0);
+        sensor.addView(calStartBtn, cbp);
+        calResult = text("", 13, DIM, false);
+        calResult.setPadding(0, dp(8), 0, 0);
+        sensor.addView(calResult);
+        buildCalPanel(sensor);
         controls.addView(sensor);
 
         message = text("", 13, DIM, false);
@@ -772,6 +797,118 @@ public class MainActivity extends Activity {
         controls.addView(message);
 
         setContentView(scroll);
+    }
+
+    void buildCalPanel(LinearLayout parent) {
+        calPanel = new LinearLayout(this);
+        calPanel.setOrientation(LinearLayout.VERTICAL);
+        calPanel.setBackground(rounded(0xFF1F2A4C, 14));
+        calPanel.setPadding(dp(14), dp(12), dp(14), dp(14));
+        LinearLayout.LayoutParams pp = new LinearLayout.LayoutParams(-1, -2);
+        pp.setMargins(0, dp(10), 0, 0);
+        calTitle = text("", 19, TEXT, true);
+        calHelp = text("", 14, DIM, false);
+        calHelp.setPadding(0, dp(6), 0, dp(10));
+        calCounter = text("", 30, ACCENT, true);
+        calCounter.setGravity(Gravity.CENTER);
+        calPanel.addView(calTitle);
+        calPanel.addView(calHelp);
+        calPanel.addView(calCounter);
+        LinearLayout r = row();
+        r.setPadding(0, dp(12), 0, 0);
+        calRedo = button("Redo", 0xFFB9C3E6, v -> {
+            if (calIndex >= 0) send("cal " + CAL_STEPS[calIndex]);
+        });
+        calNext = button("Next", ACCENT, v -> nextCalStep());
+        Button cancel = button("Cancel", 0xFFFF8080, v -> {
+            send("cal cancel");
+            endCalibration();
+        });
+        r.addView(cancel, weight(1, 0));
+        r.addView(new View(this), new LinearLayout.LayoutParams(dp(8), 1));
+        r.addView(calRedo, weight(1, 0));
+        r.addView(new View(this), new LinearLayout.LayoutParams(dp(8), 1));
+        r.addView(calNext, weight(1, 0));
+        calPanel.addView(r);
+        calPanel.setVisibility(View.GONE);
+        parent.addView(calPanel, pp);
+    }
+
+    void startCalibration() {
+        if (!connected) { send("cal start"); return; }   // shows "connect first"
+        send("cal start");
+        calWaitingResult = false;
+        showCalStep(0, 0);
+        calPanel.setVisibility(View.VISIBLE);
+        calStartBtn.setVisibility(View.GONE);
+        calResult.setText("");
+        // step 1 measures for 3 seconds on its own
+        for (int i = 3; i >= 1; i--) {
+            int left = i;
+            ui.postDelayed(() -> { if (calIndex == 0) calCounter.setText(left + " …"); }, (3 - i) * 1000L);
+        }
+        ui.postDelayed(() -> { if (calIndex == 0) nextCalStep(); }, 3000);
+    }
+
+    void showCalStep(int i, int n) {
+        calIndex = i;
+        calTitle.setText("Step " + (i + 1) + " of 4: " + CAL_TITLE[i]);
+        calHelp.setText(CAL_HELP[i]);
+        if (i == 0) {
+            calCounter.setText("3 …");
+            calNext.setVisibility(View.INVISIBLE);
+            calRedo.setVisibility(View.INVISIBLE);
+            return;
+        }
+        calNext.setVisibility(View.VISIBLE);
+        calRedo.setVisibility(View.VISIBLE);
+        calCounter.setText(n + " of " + CAL_TARGET[i] + (n >= CAL_TARGET[i] ? "  ✓" : ""));
+        enable(calNext, n >= 3);
+        calNext.setText(i == 3 ? "Finish" : "Next");
+    }
+
+    void nextCalStep() {
+        if (calIndex < 0) return;
+        if (calIndex == CAL_STEPS.length - 1) {
+            send("cal done");
+            calWaitingResult = true;
+            calTitle.setText("Working it out…");
+            calHelp.setText("");
+            calCounter.setText("");
+            calNext.setVisibility(View.INVISIBLE);
+            calRedo.setVisibility(View.INVISIBLE);
+            return;
+        }
+        send("cal " + CAL_STEPS[calIndex + 1]);
+        showCalStep(calIndex + 1, 0);
+    }
+
+    void endCalibration() {
+        calIndex = -1;
+        calPanel.setVisibility(View.GONE);
+        calStartBtn.setVisibility(View.VISIBLE);
+    }
+
+    // The tank reports the step it is recording and how many knocks it heard.
+    void applyCalibration(JSONObject s) {
+        String step = s.optString("cal", "off");
+        int n = s.optInt("calN", 0);
+        String res = s.optString("calres", "");
+        String msg = s.optString("msg", "");
+        if (calWaitingResult && step.equals("off")) {
+            calWaitingResult = false;
+            endCalibration();
+            if (msg.startsWith("err")) calResult.setText("Calibration failed: " + msg.substring(4) + ". Please try again.");
+            else calResult.setText("✓ Calibrated. " + res.replace("calibrated: ", ""));
+            calResult.setTextColor(msg.startsWith("err") ? 0xFFFF8080 : 0xFF40D070);
+            return;
+        }
+        if (calIndex > 0 && step.equals(CAL_STEPS[calIndex])) showCalStep(calIndex, n);
+        if (calIndex < 0 && !step.equals("off")) send("cal cancel");   // left over from an earlier session
+        if (calIndex < 0 && calResult.getText().length() == 0 && !res.isEmpty()) {
+            calResult.setText("Last calibration: " + res.replace("calibrated: ", ""));
+            calResult.setTextColor(DIM);
+        }
     }
 
     void buildClockCard() {

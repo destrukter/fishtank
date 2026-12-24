@@ -11,5 +11,15 @@ const char* health();          // "ok", "moving" (knocks ignored), "error" (not 
 Event nextEvent();            // non-blocking, called from loop()
 void setThreshold(float g);   // tap sensitivity: peak of the gravity-free acceleration, in g
 float threshold();
-String status();              // one line: accel, tilt, threshold
+String status();
+
+// Knock calibration, driven by the app: start, then steps "still", "top", "double", "side", then finish.
+void calStart();
+bool calSetStep(const char* step);   // also redoes a step
+String calFinish();                  // analyse, apply and save; "ok ..." or "err ..."
+void calCancel();
+String calResetDefaults();
+String calJson();                    // "step","calN":n  (for the state JSON)
+int calProgress();                   // changes whenever a knock was recorded or the step changed
+const String& calSummary();          // result of the last calibration              // one line: accel, tilt, threshold
 }

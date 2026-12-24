@@ -116,7 +116,12 @@ void loop() {
   }
 
   static const char* knockHealth = imu::health();   // tell the app when knocks stop or start working
-  if (imu::health() != knockHealth) { knockHealth = imu::health(); ble::publish(commands::stateJson()); }
+  static int calSeen = -1;                          // calibration: show each recorded knock in the app
+  if (imu::health() != knockHealth || imu::calProgress() != calSeen) {
+    knockHealth = imu::health();
+    calSeen = imu::calProgress();
+    ble::publish(commands::stateJson());
+  }
 
   scene::update(dt);
   if (scene::needsFrame()) {

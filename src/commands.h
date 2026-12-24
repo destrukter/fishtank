@@ -20,6 +20,7 @@
 //   spi <20|26|40>        screen SPI clock in MHz
 //   tap [g]               show or set the knock threshold in g
 //   imu                   motion sensor readings
+//   cal start|still|top|double|side|done|cancel|reset   knock calibration (the app guides it)
 //   state                 print the state JSON
 #pragma once
 #include <Arduino.h>

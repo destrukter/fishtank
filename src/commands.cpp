@@ -125,6 +125,16 @@ String exec(char* line) {
     return "ok tap threshold " + String(g, 2);
   }
   if (!strcmp(cmd, "imu")) return "ok " + imu::status();
+  if (!strcmp(cmd, "cal")) {   // knock calibration: cal start | still | top | double | side | done | cancel | reset
+    char* a = strtok_r(nullptr, " ", &save);
+    if (!a) return "err cal: start, still, top, double, side, done, cancel or reset";
+    if (!strcmp(a, "start")) { imu::calStart(); return "ok calibration: keep the tank still"; }
+    if (!strcmp(a, "done")) return imu::calFinish();
+    if (!strcmp(a, "cancel")) { imu::calCancel(); return "ok calibration cancelled"; }
+    if (!strcmp(a, "reset")) return imu::calResetDefaults();
+    if (imu::calSetStep(a)) return String("ok calibration step ") + a;
+    return "err cal: start, still, top, double, side, done, cancel or reset";
+  }
   if (!strcmp(cmd, "prof")) return "ok " + scene::profile();
   if (!strcmp(cmd, "clock")) {
     char* a = strtok_r(nullptr, " ", &save);
@@ -182,7 +192,7 @@ String exec(char* line) {
   if (!strcmp(cmd, "state")) return "ok " + commands::stateJson();
   if (!strcmp(cmd, "help"))
     return "ok commands: feed [n], mode fish|dog|clock|next, knock top|side|double, buy <species>, remove <i>, "
-           "piranha all|<i>, starter, trim, timer, game, advance <h>, name/color <i> ..., bright, clock <style>, "
+           "piranha all|<i>, starter, trim, timer, game, advance <h>, name/color <i> ..., cal ..., bright, clock <style>, "
            "text, clockcolor, overlay, sky, time, tap [g], imu, prof, spi, state";
   return "err unknown command";
 }
@@ -216,7 +226,8 @@ String stateJson() {
          "\",\"overlay\":" + (scene::getOverlay() ? "true" : "false") +
          ",\"timeset\":" + (clockface::timeValid() ? "true" : "false") +
          ",\"timer\":\"" + clockface::timerStatus() +
-         "\",\"imu\":" + (imu::present() ? "true" : "false") + ",\"knock\":\"" + imu::health() + "\"" + ",\"tapg\":" + String(imu::threshold(), 2) +
+         "\",\"imu\":" + (imu::present() ? "true" : "false") + ",\"knock\":\"" + imu::health() + "\"" + ",\"tapg\":" + String(imu::threshold(), 2) + ",\"cal\":" + imu::calJson() +
+         ",\"calres\":\"" + jsonEscape(imu::calSummary().c_str()) + "\"" +
          ",\"bright\":" + String(bright) + ",\"msg\":\"" + jsonEscape(lastMsg.substring(0, 48).c_str()) + "\"}";
 }
 

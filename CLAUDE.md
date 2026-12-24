@@ -102,6 +102,8 @@ Firmware:
 - Settings saved in flash (NVS / Preferences)
 - BLE through NimBLE-Arduino, to save flash and memory
 - Memory is tight: a full 16-bit frame is 115200 bytes. Consider an 8-bit buffer or drawing in strips.
+- Static RAM (DRAM segment) is nearly full (since v0.6): new buffers of a few KB no longer link
+  ("DRAM segment data does not fit"). Allocate them on the heap when needed (about 120 KB free).
 
 Phone app:
 - User's idea: a custom app that connects over Bluetooth
