@@ -35,7 +35,7 @@ enum TimerState { T_OFF, T_RUNNING, T_STOPPED };
 TimerState timerState = T_OFF;
 uint32_t timerT0 = 0, timerMs = 0, timerShownUntil = 0;
 int timerTenth = -1;       // tenth of a second shown by the last redraw
-constexpr uint32_t RESULT_MS = 20000;
+constexpr uint32_t RESULT_MS = 5000;   // a stopped timer shows its result this long, then the clock returns
 
 uint32_t timerElapsed() { return timerState == T_RUNNING ? millis() - timerT0 : timerMs; }
 
