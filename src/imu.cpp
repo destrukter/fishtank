@@ -22,7 +22,10 @@ volatile float gx = 0, gy = 0, gz = 1;   // low-passed gravity
 volatile float lastPeak = 0;
 volatile float gyroSmooth = 0, shakeSmooth = 0;
 volatile bool moving = false;
-float biasX = 0, biasY = 0, biasZ = 0;       // gyro zero offsets, measured at boot
+float biasX = 0, biasY = 0, biasZ = 0;       // gyro zero offsets: measured at boot, then kept up to date
+uint32_t rawHash = 0;                        // of the last raw sample: a stuck sensor repeats it exactly
+volatile int restarts = 0;                   // sensor restarts after it stopped answering
+volatile bool sensorOk = true;
 
 bool writeReg(uint8_t reg, uint8_t val) {
   Wire.beginTransmission(addr);
@@ -44,6 +47,9 @@ bool readRegs(uint8_t reg, uint8_t* out, size_t n) {
 bool readMotion(float& x, float& y, float& z, float& wx, float& wy, float& wz) {
   uint8_t b[14];
   if (!readRegs(REG_ACCEL_XOUT_H, b, 14)) return false;
+  uint32_t h = 2166136261u;
+  for (uint8_t v : b) h = (h ^ v) * 16777619u;
+  rawHash = h;
   x = (int16_t)(b[0] << 8 | b[1]) / ACCEL_LSB_PER_G;
   y = (int16_t)(b[2] << 8 | b[3]) / ACCEL_LSB_PER_G;
   z = (int16_t)(b[4] << 8 | b[5]) / ACCEL_LSB_PER_G;
@@ -51,6 +57,31 @@ bool readMotion(float& x, float& y, float& z, float& wx, float& wy, float& wz) {
   wy = (int16_t)(b[10] << 8 | b[11]) / GYRO_LSB_PER_DPS;
   wz = (int16_t)(b[12] << 8 | b[13]) / GYRO_LSB_PER_DPS;
   return true;
+}
+
+// Volatile sensor settings, lost at power-off (and after a sensor reset).
+bool configure() {
+  bool ok = writeReg(REG_PWR_MGMT_1, 0x01)            // wake up, gyro PLL clock
+         && writeReg(REG_CONFIG, 0x01)                // low-pass 184 Hz: keep the tap spikes
+         && writeReg(REG_SMPLRT_DIV, 4)               // 1 kHz / 5 = 200 Hz
+         && writeReg(REG_ACCEL_CONFIG, 0x08)          // +-4 g
+         && writeReg(REG_GYRO_CONFIG, 0x08);          // +-500 deg/s
+  delay(50);
+  return ok;
+}
+
+// The sensor stopped answering, or sends the same bytes over and over: restart the bus and the sensor.
+void restartSensor(const char* why) {
+  ++restarts;
+  sensorOk = false;
+  Serial.printf("[imu] sensor %s: restarting it (restart %d)\r\n", why, (int)restarts);
+  Wire.end();
+  delay(10);
+  Wire.begin(PIN_SDA, PIN_SCL, 400000);
+  writeReg(REG_PWR_MGMT_1, 0x80);                    // device reset
+  delay(100);
+  bool ok = configure();
+  Serial.printf("[imu] restart %s\r\n", ok ? "worked" : "failed, trying again later");
 }
 
 // Average the gyro for half a second at boot (the tank is assumed to stand still).
@@ -86,12 +117,31 @@ void task(void*) {
   uint32_t lastTap = 0, pendingTap = 0, movingUntil = 0;
   int sampling = 0;
   float ex = 0, ey = 0, ez = 0;
+  int failures = 0, repeats = 0;
+  uint32_t prevHash = 0, calmSince = 0, movingSince = 0;
   TickType_t wake = xTaskGetTickCount();
   for (;;) {
     vTaskDelayUntil(&wake, pdMS_TO_TICKS(5));
-    float x, y, z, wx, wy, wz;
-    if (!readMotion(x, y, z, wx, wy, wz)) continue;
-    wx -= biasX; wy -= biasY; wz -= biasZ;
+    float x, y, z, rx, ry, rz;
+    if (!readMotion(x, y, z, rx, ry, rz)) {
+      if (++failures >= 40) {                        // 200 ms without an answer
+        restartSensor("stopped answering");
+        failures = 0;
+        wake = xTaskGetTickCount();
+      }
+      continue;
+    }
+    failures = 0;
+    repeats = rawHash == prevHash ? repeats + 1 : 0; // real readings always have some noise
+    prevHash = rawHash;
+    if (repeats >= 400) {                            // 2 s of identical data
+      restartSensor("is stuck");
+      repeats = 0;
+      wake = xTaskGetTickCount();
+      continue;
+    }
+    if (!sensorOk) { sensorOk = true; Serial.println("[imu] sensor answering again"); }
+    float wx = rx - biasX, wy = ry - biasY, wz = rz - biasZ;
     if (!primed) { lx = x; ly = y; lz = z; primed = true; }
     const float k = DT / 0.5f;                       // 0.5 s time constant
     lx += (x - lx) * k; ly += (y - ly) * k; lz += (z - lz) * k;
@@ -107,8 +157,26 @@ void task(void*) {
       gyroSmooth += (rate - gyroSmooth) * km;
       shakeSmooth += (peak - shakeSmooth) * km;
     }
+    // Keep the gyro zero up to date. If the accelerometer is calm, the tank is not turning (turning
+    // would change the direction of gravity), so whatever the gyro shows is its offset. Without this, a
+    // tank that was not quite still at power-on believes it is being moved and ignores every knock.
+    if (shakeSmooth < 0.03f && peak < 0.06f) {
+      if (!calmSince) calmSince = now ? now : 1;
+      if (now - calmSince > 1500) {
+        const float kb = DT / 2.0f;                  // 2 s time constant
+        biasX += (rx - biasX) * kb; biasY += (ry - biasY) * kb; biasZ += (rz - biasZ) * kb;
+      }
+    } else {
+      calmSince = 0;
+    }
     if (gyroSmooth > MOVE_GYRO_DPS || shakeSmooth > MOVE_SHAKE_G) movingUntil = now + MOVE_HOLD_MS;
     bool nowMoving = (int32_t)(movingUntil - now) > 0;
+    if (nowMoving && !moving) movingSince = now;
+    if (nowMoving && now - movingSince > 15000) {     // nobody carries a tank around for that long
+      Serial.printf("[imu] 'moving' for 15 s (gyro=%.0f shake=%.2f): bias (%.1f %.1f %.1f), relearning\r\n",
+                    (float)gyroSmooth, (float)shakeSmooth, biasX, biasY, biasZ);
+      movingSince = now;
+    }
     if (nowMoving != moving) {
       moving = nowMoving;
       Serial.printf("[imu] %s (gyro=%.0f deg/s shake=%.2fg)\r\n", moving ? "moving: knocks ignored" : "still again",
@@ -177,13 +245,7 @@ bool begin() {
   uint8_t who = 0;
   readRegs(REG_WHO_AM_I, &who, 1);
   Serial.printf("imu: 0x%02X WHO_AM_I=0x%02X (%s)\r\n", addr, who, chipName(who));
-  // Volatile sensor settings, lost at power-off.
-  bool ok = writeReg(REG_PWR_MGMT_1, 0x01)            // wake up, gyro PLL clock
-         && writeReg(REG_CONFIG, 0x01)                // low-pass 184 Hz: keep the tap spikes
-         && writeReg(REG_SMPLRT_DIV, 4)               // 1 kHz / 5 = 200 Hz
-         && writeReg(REG_ACCEL_CONFIG, 0x08)          // +-4 g
-         && writeReg(REG_GYRO_CONFIG, 0x08);          // +-500 deg/s
-  delay(50);
+  bool ok = configure();
   if (!ok) { Serial.println("imu: configuration failed"); addr = 0; return false; }
   calibrateGyro();
   xTaskCreatePinnedToCore(task, "imu", 3072, nullptr, 2, nullptr, 0);
@@ -191,6 +253,12 @@ bool begin() {
 }
 
 bool present() { return addr != 0; }
+
+const char* health() {
+  if (!addr) return "none";
+  if (!sensorOk) return "error";
+  return moving ? "moving" : "ok";
+}
 
 Event nextEvent() {
   Event e;
@@ -205,9 +273,11 @@ String status() {
   if (!addr) return "no sensor";
   float x = gx, y = gy, z = gz;
   float roll = atan2f(y, z) * 57.2958f, pitch = atan2f(-x, sqrtf(y * y + z * z)) * 57.2958f;
-  char s[176];
-  snprintf(s, sizeof s, "gravity=(%+.2f %+.2f %+.2f)g roll=%+.0f pitch=%+.0f gyro=%.0fdps %s last_peak=%.2fg threshold=%.2fg",
-           x, y, z, roll, pitch, (float)gyroSmooth, moving ? "MOVING" : "still", (float)lastPeak, (float)thresholdG);
+  char s[240];
+  snprintf(s, sizeof s, "gravity=(%+.2f %+.2f %+.2f)g roll=%+.0f pitch=%+.0f gyro=%.0fdps bias=(%.1f %.1f %.1f) %s "
+           "last_peak=%.2fg threshold=%.2fg restarts=%d",
+           x, y, z, roll, pitch, (float)gyroSmooth, biasX, biasY, biasZ, moving ? "MOVING" : "still",
+           (float)lastPeak, (float)thresholdG, (int)restarts);
   return s;
 }
 

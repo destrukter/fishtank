@@ -107,7 +107,7 @@ public class MainActivity extends Activity {
     final List<Button> buyBtns = new ArrayList<>();
     int coins, fishCount;
     boolean hasStarter, cacheRefreshed;
-    TextView noFish, fishHeader;
+    TextView noFish, fishHeader, knockStatus;
     boolean applying;              // true while the UI is being filled from the tank's state
     long lastBrightSend;
     String mode = "fish";
@@ -451,6 +451,12 @@ public class MainActivity extends Activity {
             brightLabel.setText(b + " %");
             message.setText(s.optString("msg", ""));
             tapBar.setEnabled(s.optBoolean("imu", false));
+            String k = s.optString("knock", "");
+            knockStatus.setText(k.equals("ok") ? "● Knock sensor ready"
+                    : k.equals("moving") ? "● The tank is moving: knocks are ignored until it stands still"
+                    : k.equals("error") ? "● Knock sensor not answering, restarting it…"
+                    : k.equals("none") ? "● No knock sensor found" : "");
+            knockStatus.setTextColor(k.equals("ok") ? 0xFF40D070 : k.equals("moving") ? 0xFFFFB050 : 0xFFFF6060);
             if (s.has("tapg") && !tapBar.isPressed()) {
                 double g = s.optDouble("tapg", 0.3);
                 tapBar.setProgress((int) Math.round(g * 100) - 10);
@@ -748,6 +754,9 @@ public class MainActivity extends Activity {
         sensor.addView(tr);
         TextView th = text("Left: reacts to light knocks. Right: needs a firm knock.", 13, DIM, false);
         sensor.addView(th);
+        knockStatus = text("", 14, DIM, true);
+        knockStatus.setPadding(0, dp(8), 0, 0);
+        sensor.addView(knockStatus);
         LinearLayout sr = row();
         sr.setPadding(0, dp(10), 0, 0);
         sr.addView(button("Test: top", 0xFFB9C3E6, v -> send("knock top")), weight(1, 0));

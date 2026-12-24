@@ -912,7 +912,7 @@ void render(int top, uint16_t* out) {
     case DOG:
       if (part(1)) skyDraw();
       if (part(1)) cloudsDraw();
-      if (overlay && part(0)) clockface::drawOverlay();
+      if (overlay && part(0)) clockface::drawOverlay(true);
       if (part(2)) kennelDraw();
       if (part(3)) flowersDraw();
       if (part(4)) grassDraw();

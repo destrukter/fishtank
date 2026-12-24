@@ -115,6 +115,9 @@ void loop() {
     default: break;
   }
 
+  static const char* knockHealth = imu::health();   // tell the app when knocks stop or start working
+  if (imu::health() != knockHealth) { knockHealth = imu::health(); ble::publish(commands::stateJson()); }
+
   scene::update(dt);
   if (scene::needsFrame()) {
     drawFrame();

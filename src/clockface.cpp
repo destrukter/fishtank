@@ -433,14 +433,27 @@ void draw(float now) {
   }
 }
 
-void drawOverlay() {
+void drawOverlay(bool onSky) {
   if (overlayMinute < 0) return;
   Rgb c = hexRgb(clockRgb);
-  for (int y = max(stripTop, OVL_Y); y < min(stripTop + STRIP_H, OVL_Y + OVL_H); ++y) {
+  float alpha = 0.35f / 255;
+  if (onSky) {                       // the garden sky is not black: lighter, stronger, with a shadow
+    c = {c.r + (255 - c.r) * 0.55f, c.g + (255 - c.g) * 0.55f, c.b + (255 - c.b) * 0.55f};
+    alpha = 0.8f / 255;
+  }
+  constexpr int SH = 2;              // shadow offset, down and right
+  for (int y = max(stripTop, OVL_Y); y < min(stripTop + STRIP_H, OVL_Y + OVL_H + SH); ++y) {
     int r = y - OVL_Y;
+    if (onSky && r >= SH) {
+      const int rs = r - SH;
+      const uint8_t* m = overlayMask + rs * W;
+      for (int x = overlayRowMin[rs] + SH; x <= min(W - 1, overlayRowMax[rs] + SH); ++x)
+        if (m[x - SH]) blend(x, y, {0, 0, 0}, m[x - SH] * (0.55f / 255));
+    }
+    if (r >= OVL_H) continue;
     const uint8_t* m = overlayMask + r * W;
     for (int x = overlayRowMin[r]; x <= overlayRowMax[r]; ++x)
-      if (m[x]) blend(x, y, c, m[x] * (0.35f / 255));
+      if (m[x]) blend(x, y, c, m[x] * alpha);
   }
 }
 

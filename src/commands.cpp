@@ -216,7 +216,7 @@ String stateJson() {
          "\",\"overlay\":" + (scene::getOverlay() ? "true" : "false") +
          ",\"timeset\":" + (clockface::timeValid() ? "true" : "false") +
          ",\"timer\":\"" + clockface::timerStatus() +
-         "\",\"imu\":" + (imu::present() ? "true" : "false") + ",\"tapg\":" + String(imu::threshold(), 2) +
+         "\",\"imu\":" + (imu::present() ? "true" : "false") + ",\"knock\":\"" + imu::health() + "\"" + ",\"tapg\":" + String(imu::threshold(), 2) +
          ",\"bright\":" + String(bright) + ",\"msg\":\"" + jsonEscape(lastMsg.substring(0, 48).c_str()) + "\"}";
 }
 

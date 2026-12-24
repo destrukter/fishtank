@@ -7,6 +7,7 @@ enum Event { NONE, TAP, DOUBLE_TAP, SIDE_TAP };   // TAP / DOUBLE_TAP = on top
 
 bool begin();                 // scans the bus, logs what it finds; false if no sensor
 bool present();
+const char* health();          // "ok", "moving" (knocks ignored), "error" (not answering) or "none"
 Event nextEvent();            // non-blocking, called from loop()
 void setThreshold(float g);   // tap sensitivity: peak of the gravity-free acceleration, in g
 float threshold();
