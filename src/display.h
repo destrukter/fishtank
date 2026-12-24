@@ -11,10 +11,10 @@ bool setSpeed(int mhz);          // SPI clock: 20, 26 or 40 MHz
 int speed();
 
 // Frame streaming: beginFrame() sets the full-screen window, then the strips follow top to bottom.
-// pushStrip() queues the transfer and returns at once; the buffer must stay untouched until
-// acquire() has been called for it again (two buffers ping-pong).
+// pushStrip() queues the transfer and returns at once (up to 4 queued); a buffer must stay
+// untouched until acquire() shows its transfer is done.
 void beginFrame();
-void acquire();                  // wait until at most one strip is still being sent
+void acquire(int maxInFlight);   // wait until at most maxInFlight strips are still being sent
 void pushStrip(const uint16_t* px, int rows);   // byte-swapped RGB565, full width
 void finish();                   // wait for every queued strip
 }

@@ -22,6 +22,12 @@ bool layoutDirty = true;
 bool dirty = true;        // something changed: redraw at the next frame
 int lastSecond = -1;      // second shown by the last full redraw
 
+// The background clock changes once a minute: keep its coverage in a small mask.
+constexpr int OVL_Y = 12, OVL_H = 68;
+uint8_t overlayMask[OVL_H * lcd::W];
+int overlayMinute = -1;   // minute rendered into the mask, -1 = invalid
+uint8_t overlayRowMin[OVL_H], overlayRowMax[OVL_H];   // covered columns per row (skip empty parts)
+
 const char* const NAMES[] = {"digital", "analog", "neon", "matrix", "text"};
 
 bool localTime(struct tm& t) {
@@ -274,8 +280,7 @@ void layoutText() {
   textScale = 0.5f;
 }
 
-void drawText(float now) {
-  if (layoutDirty) layoutText();
+void drawText(float now) {   // layout happens in prepare(), single-threaded
   Rgb c = hexRgb(clockRgb);
   int lh = lineHeight(textScale);
   int y = (H - nLines * lh) / 2;
@@ -304,6 +309,26 @@ void setText(const char* utf8) {
 const char* text() { return customText; }
 
 void setColor(uint32_t rgb) { clockRgb = rgb; dirty = true; }
+
+void prepare() {
+  if (layoutDirty) layoutText();
+  struct tm t;
+  if (!localTime(t)) return;
+  int minute = t.tm_hour * 60 + t.tm_min;
+  if (minute == overlayMinute) return;
+  overlayMinute = minute;
+  char s[8];
+  snprintf(s, sizeof s, "%02d:%02d", t.tm_hour, t.tm_min);
+  const float scale = 2.0f;
+  textToMask(overlayMask, W, OVL_H, W / 2 - textWidth(s, scale) / 2, 2, s, scale);
+  for (int r = 0; r < OVL_H; ++r) {
+    int lo = W, hi = -1;
+    for (int x = 0; x < W; ++x) if (overlayMask[r * W + x]) { lo = min(lo, x); hi = x; }
+    overlayRowMin[r] = lo > 239 ? 239 : lo;
+    overlayRowMax[r] = hi < 0 ? 0 : hi;
+    if (hi < 0) overlayRowMin[r] = 1;   // empty row: min > max
+  }
+}
 uint32_t color() { return clockRgb; }
 
 void setTime(time_t epochUtc, int offsetMinutes) {
@@ -312,6 +337,7 @@ void setTime(time_t epochUtc, int offsetMinutes) {
   tzOffsetMin = offsetMinutes;
   timeSet = true;
   dirty = true;
+  overlayMinute = -1;
 }
 bool timeValid() { return timeSet; }
 
@@ -340,11 +366,14 @@ void draw(float now) {
 }
 
 void drawOverlay() {
-  struct tm t;
-  if (!localTime(t)) return;
-  char s[8];
-  snprintf(s, sizeof s, "%02d:%02d", t.tm_hour, t.tm_min);
-  textCentered(W / 2, 14, s, 2.0f, hexRgb(clockRgb), 0.35f);
+  if (overlayMinute < 0) return;
+  Rgb c = hexRgb(clockRgb);
+  for (int y = max(stripTop, OVL_Y); y < min(stripTop + STRIP_H, OVL_Y + OVL_H); ++y) {
+    int r = y - OVL_Y;
+    const uint8_t* m = overlayMask + r * W;
+    for (int x = overlayRowMin[r]; x <= overlayRowMax[r]; ++x)
+      if (m[x]) blend(x, y, c, m[x] * (0.35f / 255));
+  }
 }
 
 }  // namespace clockface

@@ -372,8 +372,9 @@ void dogDraw() {
 
       // ---- head group (drawn on top of everything) ----
       float hx = lx - headX, hy = ly - headY;
+      const bool farHead = hx * hx + hy * hy > 26.0f * 26.0f;   // everything of the head lies within 26
       // eyes (3/4 view, both visible), big and dark
-      for (int e = 0; e < 2 && !hit; ++e) {
+      for (int e = 0; !farHead && e < 2 && !hit; ++e) {
         float ex = hx - (e ? 7.5f : -1.0f), ey = hy + 1.5f;
         if (blink) {
           if (fabsf(ey) < 0.7f && fabsf(ex) < 3.0f) { c = rgb(40, 30, 30); hit = true; }
@@ -383,25 +384,25 @@ void dogDraw() {
           hit = true;
         }
       }
-      if (!hit) {   // nose
+      if (!hit && !farHead) {   // nose
         float nx = hx - 10.5f, ny = hy - 4.5f;
         if (nx * nx * 1.2f + ny * ny < 6.5f) {
           c = (nx + 0.8f) * (nx + 0.8f) + (ny + 0.9f) * (ny + 0.9f) < 0.9f ? rgb(120, 110, 110) : rgb(15, 10, 10);
           hit = true;
         }
       }
-      if (!hit && d.tongue && d.state != EAT) {   // little pink tongue
+      if (!hit && !farHead && d.tongue && d.state != EAT) {   // little pink tongue
         float tx = hx - 10.0f, ty = hy - 10.5f;
         if (tx * tx + ty * ty * 0.6f < 4.5f) { c = rgb(255, 120, 150); hit = true; }
       }
-      if (!hit) {   // bow on the topknot
+      if (!hit && !farHead) {   // bow on the topknot
         float bx = hx - 1.0f, by = hy + 18.5f;
         if ((fabsf(bx) - 3.0f) * (fabsf(bx) - 3.0f) / 9.0f + by * by / 5.0f < 1.0f || bx * bx + by * by < 2.2f) {
           c = bx * bx + by * by < 2.2f ? rgb(200, 40, 110) : rgb(255, 90, 160);
           hit = true;
         }
       }
-      if (!hit) {   // long ear, cream colored, hanging behind the eyes; sways with the walk
+      if (!hit && !farHead) {   // long ear, cream colored, hanging behind the eyes; sways with the walk
         float sway = fsin(d.gait) * 1.5f * walking;
         float ex = hx + 10.0f - sway * (hy + 6) / 14, ey = hy - 4.0f;
         float de = ex * ex / 26.0f + ey * ey / 170.0f;
@@ -411,7 +412,7 @@ void dogDraw() {
           hit = true;
         }
       }
-      if (!hit) {   // beard / mustache under the muzzle
+      if (!hit && !farHead) {   // beard / mustache under the muzzle
         float mx = hx - 6.0f, my = hy - 8.0f;
         float dm = mx * mx / 64.0f + my * my / 49.0f;
         if (dm < 1.0f) {
@@ -419,7 +420,7 @@ void dogDraw() {
           hit = true;
         }
       }
-      if (!hit) {   // fluffy round head, topknot on top
+      if (!hit && !farHead) {   // fluffy round head, topknot on top
         float dh = (hx * hx + hy * hy) / (15.5f * 15.5f);
         float tk = (hx - 1) * (hx - 1) / 30.0f + (hy + 15) * (hy + 15) / 25.0f;
         if (dh < 1.0f || tk < 1.0f) {
@@ -586,6 +587,8 @@ void firefliesDraw() {
 
 scene::Mode mode = scene::FISH;
 bool overlay = false;
+uint32_t parts = 0xFFFFFFFF;   // which parts render() draws (all, except while profiling)
+inline bool part(int i) { return parts >> i & 1; }
 }  // namespace
 
 namespace scene {
@@ -664,33 +667,66 @@ void update(float dt) {
   }
 }
 
+void prepareFrame() { clockface::prepare(); }
+
 void render(int top, uint16_t* out) {
   gfx::buf = out;
   gfx::stripTop = top;
   memset(out, 0, W * STRIP_H * 2);   // black: dark areas look transparent in the cube
   switch (mode) {
     case CLOCK:
-      clockface::draw(now);
+      if (part(0)) clockface::draw(now);
       break;
     case FISH:
-      if (overlay) clockface::drawOverlay();
-      for (auto& w : weeds) weedDraw(w);
-      groundDraw();
-      for (auto& p : pellets) pelletDraw(p);
-      for (auto& f : fish) fishDraw(f);
-      for (auto& b : bubbles) bubbleDraw(b);
+      if (overlay && part(0)) clockface::drawOverlay();
+      if (part(1)) for (auto& w : weeds) weedDraw(w);
+      if (part(2)) groundDraw();
+      if (part(3)) for (auto& p : pellets) pelletDraw(p);
+      if (part(4)) for (auto& f : fish) fishDraw(f);
+      if (part(5)) for (auto& b : bubbles) bubbleDraw(b);
       break;
     case DOG:
-      skyDraw();
-      if (overlay) clockface::drawOverlay();
-      kennelDraw();
-      flowersDraw();
-      grassDraw();
-      for (auto& p : pellets) pelletDraw(p);
-      dogDraw();
-      firefliesDraw();
+      if (part(1)) skyDraw();
+      if (overlay && part(0)) clockface::drawOverlay();
+      if (part(2)) kennelDraw();
+      if (part(3)) flowersDraw();
+      if (part(4)) grassDraw();
+      if (part(5)) for (auto& p : pellets) pelletDraw(p);
+      if (part(6)) dogDraw();
+      if (part(7)) firefliesDraw();
       break;
   }
+}
+
+String profile() {
+  static const char* const NAMES[3][8] = {
+    {"overlay", "weeds", "ground", "food", "fish", "bubbles", nullptr, nullptr},
+    {"overlay", "sky", "kennel", "flowers", "grass", "food", "dog", "fireflies"},
+    {"clock", nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr},
+  };
+  uint16_t* tmp = (uint16_t*)malloc(W * STRIP_H * 2);
+  if (!tmp) return "no memory";
+  prepareFrame();
+  String out;
+  auto frame = [&]() {
+    uint32_t t0 = micros();
+    for (int y = 0; y < H; y += STRIP_H) render(y, tmp);
+    return micros() - t0;
+  };
+  parts = 0;
+  uint32_t base = frame();   // clearing the strips only
+  out += "clear=" + String(base / 1000.0f, 1);
+  for (int i = 0; i < 8; ++i) {
+    const char* n = NAMES[mode][i];
+    if (!n) continue;
+    parts = 1u << i;
+    uint32_t t = frame();
+    out += String(" ") + n + "=" + String((t > base ? t - base : 0) / 1000.0f, 1);
+  }
+  parts = 0xFFFFFFFF;
+  out += " all=" + String(frame() / 1000.0f, 1) + " ms (one core)";
+  free(tmp);
+  return out;
 }
 
 }  // namespace scene

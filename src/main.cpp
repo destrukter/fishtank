@@ -6,22 +6,47 @@
 #include "ble.h"
 #include "imu.h"
 
-// Two strip buffers: one is drawn while the other is still going out over DMA.
-alignas(4) static uint16_t strips[2][lcd::W * scene::STRIP_H];
+// Strips are drawn in pairs: this core draws the upper strip while core 0 (otherwise only busy with
+// Bluetooth and the motion sensor) draws the lower one. Two pairs of buffers alternate, so one pair
+// can still be going out over DMA while the next is drawn.
+alignas(4) static uint16_t strips[4][lcd::W * scene::STRIP_H];
 static constexpr uint32_t FRAME_MS = 33;   // cap at about 30 fps
 static uint32_t renderUs = 0, renderMaxUs = 0;   // drawing time (not waiting): last frame, worst frame
 
-static void drawFrame() {
-  uint32_t spent = 0;
-  lcd::beginFrame();
-  for (int y = 0, k = 0; y < lcd::H; y += scene::STRIP_H, k ^= 1) {
-    lcd::acquire();                         // buffer k is free again
-    uint32_t t0 = micros();
-    scene::render(y, strips[k]);
-    spent += micros() - t0;
-    lcd::pushStrip(strips[k], scene::STRIP_H);
+static SemaphoreHandle_t workGo, workDone;
+static volatile int workY, workBuf;
+
+static void renderWorker(void*) {
+  for (;;) {
+    xSemaphoreTake(workGo, portMAX_DELAY);
+    scene::render(workY, strips[workBuf]);
+    xSemaphoreGive(workDone);
   }
-  renderUs = spent;                         // the last strips finish in the background
+}
+
+static void startWorker() {
+  workGo = xSemaphoreCreateBinary();
+  workDone = xSemaphoreCreateBinary();
+  xTaskCreatePinnedToCore(renderWorker, "render", 6144, nullptr, 1, nullptr, 0);
+}
+
+static void drawFrame() {
+  uint32_t t0 = micros();
+  scene::prepareFrame();
+  lcd::beginFrame();
+  for (int y = 0, pair = 0; y < lcd::H; y += 2 * scene::STRIP_H, pair ^= 1) {
+    int a = pair * 2, b = a + 1;
+    lcd::acquire(2);                        // the other pair may still be sending; this pair is free
+    workY = y + scene::STRIP_H;
+    workBuf = b;
+    xSemaphoreGive(workGo);                 // core 0: lower strip
+    scene::render(y, strips[a]);            // this core: upper strip
+    xSemaphoreTake(workDone, portMAX_DELAY);
+    lcd::pushStrip(strips[a], scene::STRIP_H);
+    lcd::pushStrip(strips[b], scene::STRIP_H);
+  }
+  uint32_t spent = micros() - t0;           // the last strips finish in the background
+  renderUs = spent;
   if (spent > renderMaxUs) renderMaxUs = spent;
   scene::frameDone();
 }
@@ -50,10 +75,11 @@ static bool serialLine(char* buf, size_t len) {
 
 void setup() {
   Serial.begin(115200);
-  Serial.println("\r\nFishtank firmware v0.4 (dog garden, clock, DMA)");
+  Serial.println("\r\nFishtank firmware v0.5 (two-core drawing)");
   lcd::begin();
   scene::begin();
   scene::update(0);
+  startWorker();
   drawFrame();                 // draw one frame before the light comes on
   commands::begin();           // sets the backlight
   if (!imu::begin()) Serial.println("imu: not found, taps disabled");

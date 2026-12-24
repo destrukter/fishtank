@@ -4,8 +4,8 @@
 #include "font_data.h"
 
 namespace gfx {
-uint16_t* buf = nullptr;
-int stripTop = 0;
+thread_local uint16_t* buf = nullptr;
+thread_local int stripTop = 0;
 float SIN_LUT[257];
 static struct SinInit {
   SinInit() { for (int i = 0; i <= 256; ++i) SIN_LUT[i] = sinf(i * 6.2831853f / 256); }
@@ -40,31 +40,46 @@ int textWidth(const char* s, float scale) {
   return (int)(w + 0.5f);
 }
 
-void text(int x, int y, const char* s, float scale, Rgb color, float alpha) {
+// Calls put(x, y, alpha) for every covered pixel of a text line in rows [y0, y1).
+template <typename Put>
+void textPixels(int x, int y, const char* s, float scale, int y0, int y1, int x0, int x1, Put put) {
   int h = lineHeight(scale);
-  if (y + h <= stripTop || y >= stripTop + STRIP_H) {   // whole line outside this strip
-    return;
-  }
+  y0 = max(y0, y);
+  y1 = min(y1, y + h);
+  if (y0 >= y1) return;
   float pen = x;
   const float inv = 1.0f / scale;
   while (*s) {
     const font::Glyph* g = glyph(nextChar(s));
     int gx0 = (int)(pen + g->xoff * scale), gw = (int)(g->width * scale + 1);
-    for (int sy = max(y, stripTop); sy < min(y + h, stripTop + STRIP_H); ++sy) {
+    for (int sy = y0; sy < y1; ++sy) {
       float v = (sy - y + 0.5f) * inv - 0.5f;
       int vy = ffloor(v);
       float fy = v - vy;
-      for (int sx = max(gx0, 0); sx < min(gx0 + gw, W); ++sx) {
+      for (int sx = max(gx0, x0); sx < min(gx0 + gw, x1); ++sx) {
         float u = (sx - gx0 + 0.5f) * inv - 0.5f;   // bilinear sample of the glyph
         int ux = ffloor(u);
         float fx = u - ux;
         float a = (alphaAt(g, ux, vy) * (1 - fx) + alphaAt(g, ux + 1, vy) * fx) * (1 - fy) +
                   (alphaAt(g, ux, vy + 1) * (1 - fx) + alphaAt(g, ux + 1, vy + 1) * fx) * fy;
-        if (a > 0.02f) blend(sx, sy, color, a * alpha);
+        if (a > 0.02f) put(sx, sy, a);
       }
     }
     pen += g->advance * scale;
   }
+}
+
+void text(int x, int y, const char* s, float scale, Rgb color, float alpha) {
+  textPixels(x, y, s, scale, stripTop, stripTop + STRIP_H, 0, W,
+             [&](int px, int py, float a) { blend(px, py, color, a * alpha); });
+}
+
+void textToMask(uint8_t* mask, int w, int h, int x, int y, const char* s, float scale) {
+  memset(mask, 0, (size_t)w * h);
+  textPixels(x, y, s, scale, 0, h, 0, w, [&](int px, int py, float a) {
+    int v = (int)(a * 255 + 0.5f);
+    mask[py * w + px] = v > 255 ? 255 : v;
+  });
 }
 
 void textCentered(int cx, int y, const char* s, float scale, Rgb color, float alpha) {

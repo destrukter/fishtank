@@ -99,6 +99,7 @@ String exec(char* line) {
     return "ok tap threshold " + String(g, 2);
   }
   if (!strcmp(cmd, "imu")) return "ok " + imu::status();
+  if (!strcmp(cmd, "prof")) return "ok " + scene::profile();
   if (!strcmp(cmd, "clock")) {
     char* a = strtok_r(nullptr, " ", &save);
     clockface::Style st;
@@ -165,7 +166,7 @@ String run(const char* input) {
   // trim trailing whitespace / newlines
   for (int n = strlen(line); n > 0 && isspace((unsigned char)line[n - 1]); --n) line[n - 1] = 0;
   String reply = exec(line);
-  if (strncmp(line, "state", 5) && strncmp(line, "imu", 3) && strncmp(line, "help", 4) && strncmp(line, "time", 4))
+  if (strncmp(line, "state", 5) && strncmp(line, "imu", 3) && strncmp(line, "help", 4) && strncmp(line, "time", 4) && strncmp(line, "prof", 4))
     lastMsg = reply;
   return reply;
 }

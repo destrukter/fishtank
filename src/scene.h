@@ -19,7 +19,10 @@ void tap();                   // single knock: fish dart away, the dog hops
 void update(float dt);        // advance the animation by dt seconds
 bool needsFrame();            // false while the clock shows the same second
 void frameDone();
+String profile();             // time each part of the current mode, one core
+void prepareFrame();          // single-threaded, before the strips of a frame are drawn
 // Draw rows [y0, y0 + STRIP_H) into buf (lcd::W * STRIP_H pixels, byte-swapped RGB565).
+// Safe to call from both cores at once for different strips.
 void render(int y0, uint16_t* buf);
 
 int feed(int n);              // drop up to n pellets; returns how many were dropped

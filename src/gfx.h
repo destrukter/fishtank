@@ -8,8 +8,9 @@ constexpr int STRIP_H = 20;   // rows per strip: 240 x 20 x 2 bytes = 9.6 KB buf
 using lcd::W;
 using lcd::H;
 
-extern uint16_t* buf;   // current strip, byte-swapped RGB565
-extern int stripTop;    // first row of the current strip
+// Each core draws its own strip at the same time: the target is per thread.
+extern thread_local uint16_t* buf;   // current strip, byte-swapped RGB565
+extern thread_local int stripTop;    // first row of the current strip
 
 constexpr uint16_t rgb(uint8_t r, uint8_t g, uint8_t b) {
   return ((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3);
@@ -81,4 +82,6 @@ int textWidth(const char* s, float scale);
 // Draws one line with its top-left corner at (x, y). alpha scales the whole text.
 void text(int x, int y, const char* s, float scale, Rgb color, float alpha = 1.0f);
 void textCentered(int cx, int y, const char* s, float scale, Rgb color, float alpha = 1.0f);
+// Render text coverage into an 8-bit mask (w x h, row-major) instead of the strip. Slow: for caches.
+void textToMask(uint8_t* mask, int w, int h, int x, int y, const char* s, float scale);
 }  // namespace gfx
