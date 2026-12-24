@@ -9,7 +9,7 @@
 // Two strip buffers: one is drawn while the other is still going out over DMA.
 alignas(4) static uint16_t strips[2][lcd::W * scene::STRIP_H];
 static constexpr uint32_t FRAME_MS = 33;   // cap at about 30 fps
-static uint32_t renderUs = 0;              // time spent drawing (not waiting) in the last frame
+static uint32_t renderUs = 0, renderMaxUs = 0;   // drawing time (not waiting): last frame, worst frame
 
 static void drawFrame() {
   uint32_t spent = 0;
@@ -22,6 +22,8 @@ static void drawFrame() {
     lcd::pushStrip(strips[k], scene::STRIP_H);
   }
   renderUs = spent;                         // the last strips finish in the background
+  if (spent > renderMaxUs) renderMaxUs = spent;
+  scene::frameDone();
 }
 
 static void handle(const char* line, const char* from) {
@@ -77,12 +79,15 @@ void loop() {
   }
 
   scene::update(dt);
-  drawFrame();
+  if (scene::needsFrame()) {
+    drawFrame();
+    ++frames;
+  }
 
-  ++frames;
   if (start - statTime >= 10000) {
-    Serial.printf("fps=%.1f render=%.1fms spi=%dMHz free_heap=%u\r\n", frames * 1000.0f / (start - statTime),
-                  renderUs / 1000.0f, lcd::speed(), ESP.getFreeHeap());
+    Serial.printf("fps=%.1f render=%.1fms max=%.1fms spi=%dMHz free_heap=%u\r\n", frames * 1000.0f / (start - statTime),
+                  renderUs / 1000.0f, renderMaxUs / 1000.0f, lcd::speed(), ESP.getFreeHeap());
+    renderMaxUs = 0;
     statTime = start;
     frames = 0;
   }

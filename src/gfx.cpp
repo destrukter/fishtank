@@ -4,6 +4,10 @@
 namespace gfx {
 uint16_t* buf = nullptr;
 int stripTop = 0;
+float SIN_LUT[257];
+static struct SinInit {
+  SinInit() { for (int i = 0; i <= 256; ++i) SIN_LUT[i] = sinf(i * 6.2831853f / 256); }
+} sinInit;
 
 namespace {
 // Next code point from a UTF-8 string (only 1-3 byte sequences are needed here).

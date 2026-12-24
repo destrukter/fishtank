@@ -17,6 +17,8 @@ String lines[MAX_LINES];
 int nLines = 0;
 float textScale = 1;
 bool layoutDirty = true;
+bool dirty = true;        // something changed: redraw at the next frame
+int lastSecond = -1;      // second shown by the last full redraw
 
 const char* const NAMES[] = {"digital", "analog", "neon", "matrix", "text"};
 
@@ -34,6 +36,14 @@ inline float segDist(float px, float py, float ax, float ay, float bx, float by)
   t = t < 0 ? 0 : t > 1 ? 1 : t;
   float ex = px - ax - t * dx, ey = py - ay - t * dy;
   return sqrtf(ex * ex + ey * ey);
+}
+
+// Squared distance to an axis-aligned segment (all seven-segment strokes are).
+inline float segD2(float px, float py, const float e[4]) {
+  float dx, dy;
+  if (e[1] == e[3]) { dx = px < e[0] ? e[0] - px : px > e[2] ? px - e[2] : 0; dy = py - e[1]; }
+  else { dy = py < e[1] ? e[1] - py : py > e[3] ? py - e[3] : 0; dx = px - e[0]; }
+  return dx * dx + dy * dy;
 }
 
 // ---------- seven-segment digits ----------
@@ -68,18 +78,21 @@ void sevenSeg(int digit, float x, float y, float w, float h, float t, Rgb c, boo
   for (int s = 0; s < 7; ++s) segEnds(s, x, y, w, h, t, ends[s]);
   for (int py = ya; py <= yb; ++py)
     for (int px = max((int)(x - reach), 0); px <= min((int)(x + w + reach), W - 1); ++px) {
-      float fx = px + 0.5f, fy = py + 0.5f, dLit = 1e9f, dOff = 1e9f;
+      float fx = px + 0.5f, fy = py + 0.5f, dLit2 = 1e9f, dOff2 = 1e9f;
       for (int s = 0; s < 7; ++s) {
-        float d = segDist(fx, fy, ends[s][0], ends[s][1], ends[s][2], ends[s][3]);
-        if (lit >> s & 1) dLit = fminf(dLit, d); else dOff = fminf(dOff, d);
+        float d2 = segD2(fx, fy, ends[s]);
+        if (lit >> s & 1) dLit2 = fminf(dLit2, d2); else dOff2 = fminf(dOff2, d2);
       }
-      float edge = t / 2 + 0.5f - dLit;                      // anti-aliased segment edge
+      const float in = t / 2 + 0.5f;                         // anti-aliased edge radius
       if (neon) {
-        if (dLit > t / 2) glow(px, py, c, expf(-(dLit - t / 2) / 4.0f) * 0.55f);
-        if (edge > 0) blend(px, py, {255, 255, 255}, fminf(1, edge) * 0.85f);   // white-hot core
-      } else {
-        if (edge > 0) blend(px, py, c, fminf(1, edge));
-        else if (t / 2 + 0.5f - dOff > 0) blend(px, py, c, fminf(1, t / 2 + 0.5f - dOff) * 0.08f);  // ghost
+        if (dLit2 > (t / 2 + reach) * (t / 2 + reach)) continue;
+        float dLit = sqrtf(dLit2);
+        if (dLit > t / 2) glow(px, py, c, fexpneg((dLit - t / 2) / 4.0f) * 0.55f);
+        if (dLit < in) blend(px, py, {255, 255, 255}, fminf(1, in - dLit) * 0.85f);   // white-hot core
+      } else if (dLit2 < in * in) {
+        blend(px, py, c, fminf(1, in - sqrtf(dLit2)));
+      } else if (dOff2 < in * in) {
+        blend(px, py, c, fminf(1, in - sqrtf(dOff2)) * 0.08f);                        // ghost segment
       }
     }
 }
@@ -92,7 +105,7 @@ void colon(float cx, float y, float h, float r, Rgb c, bool on, bool neon) {
       for (int px = (int)(cx - reach); px <= (int)(cx + reach); ++px) {
         float dx = px + 0.5f - cx, dy = py + 0.5f - cy, d = sqrtf(dx * dx + dy * dy);
         float a = on ? 1.0f : 0.15f;
-        if (neon && d > r) glow(px, py, c, expf(-(d - r) / 4.0f) * 0.5f * a);
+        if (neon && d > r) glow(px, py, c, fexpneg((d - r) / 4.0f) * 0.5f * a);
         if (d < r + 0.5f) blend(px, py, neon ? Rgb{255, 255, 255} : c, fminf(1, r + 0.5f - d) * a);
       }
   }
@@ -193,8 +206,9 @@ void drawAnalog() {
   // ring of minute ticks
   for (int py = max(stripTop, (int)(cy - R)); py < min(stripTop + STRIP_H, (int)(cy + R) + 1); ++py)
     for (int px = 0; px < W; ++px) {
-      float dx = px + 0.5f - cx, dy = py + 0.5f - cy, rr = sqrtf(dx * dx + dy * dy);
-      if (rr > R + 1 || rr < R - 16) continue;
+      float dx = px + 0.5f - cx, dy = py + 0.5f - cy, rr2 = dx * dx + dy * dy;
+      if (rr2 > (R + 1) * (R + 1) || rr2 < (R - 16) * (R - 16)) continue;
+      float rr = sqrtf(rr2);
       if (rr > R - 1.5f) { blend(px, py, c, fminf(1, R + 1 - rr) * 0.5f); continue; }   // outer rim
       float a = atan2f(dx, -dy);                              // 0 at 12 o'clock, clockwise
       float tick = a / (6.2831853f / 60);
@@ -259,8 +273,7 @@ void drawText(float now) {
   Rgb c = hexRgb(clockRgb);
   int lh = lineHeight(textScale);
   int y = (H - nLines * lh) / 2;
-  float pulse = 0.85f + 0.15f * sinf(now * 1.5f);   // gentle breathing
-  for (int i = 0; i < nLines; ++i) textCentered(W / 2, y + i * lh, lines[i].c_str(), textScale, c, pulse);
+  for (int i = 0; i < nLines; ++i) textCentered(W / 2, y + i * lh, lines[i].c_str(), textScale, c);
 }
 }  // namespace
 
@@ -273,17 +286,18 @@ bool parseStyle(const char* name, Style& out) {
   return false;
 }
 
-void setStyle(Style s) { curStyle = s; }
+void setStyle(Style s) { curStyle = s; dirty = true; }
 Style style() { return curStyle; }
 
 void setText(const char* utf8) {
   strncpy(customText, utf8, TEXT_MAX);
   customText[TEXT_MAX] = 0;
   layoutDirty = true;
+  dirty = true;
 }
 const char* text() { return customText; }
 
-void setColor(uint32_t rgb) { clockRgb = rgb; }
+void setColor(uint32_t rgb) { clockRgb = rgb; dirty = true; }
 uint32_t color() { return clockRgb; }
 
 void setTime(time_t epochUtc, int offsetMinutes) {
@@ -291,8 +305,22 @@ void setTime(time_t epochUtc, int offsetMinutes) {
   settimeofday(&tv, nullptr);
   tzOffsetMin = offsetMinutes;
   timeSet = true;
+  dirty = true;
 }
 bool timeValid() { return timeSet; }
+
+void invalidate() { dirty = true; }
+
+bool needsRedraw() {
+  if (dirty) return true;
+  if (curStyle == S_TEXT || !timeSet) return false;   // nothing moves
+  return time(nullptr) % 60 != lastSecond;
+}
+
+void drawn() {
+  dirty = false;
+  lastSecond = time(nullptr) % 60;
+}
 
 void draw(float now) {
   switch (curStyle) {

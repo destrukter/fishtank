@@ -17,6 +17,8 @@ void setOverlay(bool on);     // show the time behind the fish / the dog
 bool getOverlay();
 void tap();                   // single knock: fish dart away, the dog hops
 void update(float dt);        // advance the animation by dt seconds
+bool needsFrame();            // false while the clock shows the same second
+void frameDone();
 // Draw rows [y0, y0 + STRIP_H) into buf (lcd::W * STRIP_H pixels, byte-swapped RGB565).
 void render(int y0, uint16_t* buf);
 

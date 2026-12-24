@@ -344,13 +344,13 @@ void dogDraw() {
   float fc = d.face;
   if (fabsf(fc) < 0.15f) fc = fc < 0 ? -0.15f : 0.15f;
   const float walking = d.state == WALK ? 1.0f : 0.0f;
-  const float bounce = walking * fabsf(sinf(d.gait)) * 1.5f;
+  const float bounce = walking * fabsf(fsin(d.gait)) * 1.5f;
   const float baseY = DOG_FLOOR - d.hop;
   // the body tips back when sitting; the head rises a little and dips when eating
   const float tilt = -0.32f * d.sit;
-  const float ct = cosf(tilt), st = sinf(tilt);
+  const float ct = fcos(tilt), st = fsin(tilt);
   const float headY = -46 - bounce - 4 * d.sit + 12 * d.eat, headX = DOG_HEAD_X + 3 * d.eat;
-  const float tailAng = sinf(d.wag) * 0.45f;
+  const float tailAng = fsin(d.wag) * 0.45f;
   const float turnDark = 0.7f + 0.3f * fabsf(d.face);
   const bool blink = d.blink > 0;
 
@@ -358,10 +358,11 @@ void dogDraw() {
   int ya = max((int)(baseY - 74 * s) - 1, stripTop), yb = min((int)baseY + 1, stripTop + STRIP_H - 1);
   xa = max(xa, 0); xb = min(xb, W - 1);
 
+  const float invX = 1.0f / (fc * s), invS = 1.0f / s;
   for (int sy = ya; sy <= yb; ++sy) {
-    const float ly = (sy + 0.5f - baseY) / s;
+    const float ly = (sy + 0.5f - baseY) * invS;
     for (int sx = xa; sx <= xb; ++sx) {
-      const float lx = (sx + 0.5f - d.x) / (fc * s);
+      const float lx = (sx + 0.5f - d.x) * invX;
       uint16_t c = 0;
       bool hit = false;
 
@@ -397,11 +398,11 @@ void dogDraw() {
         }
       }
       if (!hit) {   // long ear, cream colored, hanging behind the eyes; sways with the walk
-        float sway = sinf(d.gait) * 1.5f * walking;
+        float sway = fsin(d.gait) * 1.5f * walking;
         float ex = hx + 10.0f - sway * (hy + 6) / 14, ey = hy - 4.0f;
         float de = ex * ex / 26.0f + ey * ey / 170.0f;
         if (de < 1.0f) {
-          float strand = 0.97f + 0.03f * sinf(ex * 2.6f);
+          float strand = 0.97f + 0.03f * fsin(ex * 2.6f);
           c = shade({250, 236, 212}, (de > 0.8f ? 0.8f : 1.0f) * strand * (1.0f - 0.1f * (ey + 13) / 26) * turnDark);
           hit = true;
         }
@@ -410,7 +411,7 @@ void dogDraw() {
         float mx = hx - 6.0f, my = hy - 8.0f;
         float dm = mx * mx / 64.0f + my * my / 49.0f;
         if (dm < 1.0f) {
-          c = fur((0.97f + 0.03f * sinf(mx * 2.4f)) * (dm > 0.85f ? 0.8f : 1.0f) * turnDark);
+          c = fur((0.97f + 0.03f * fsin(mx * 2.4f)) * (dm > 0.85f ? 0.8f : 1.0f) * turnDark);
           hit = true;
         }
       }
@@ -430,12 +431,11 @@ void dogDraw() {
         float bx = px * ct - py * st - 4, by = px * st + py * ct - 10;
         // plume tail curling up over the back, wagging
         float tx = bx + 22, ty = by + 34;
-        float ca = cosf(tailAng), sa = sinf(tailAng);
+        float ca = fcos(tailAng), sa = fsin(tailAng);
         float rx = tx * ca - ty * sa, ry = tx * sa + ty * ca;
-        float tr = sqrtf(rx * rx + ry * ry);
-        if (tr > 5 && tr < 16 && ry < 2 && rx > -14 && rx < 10) {
-          float fluff = 0.97f + 0.03f * sinf(tr * 1.6f);
-          c = fur((tr > 14.5f || tr < 6.5f ? 0.75f : 1.0f) * fluff * turnDark);
+        float tr2 = rx * rx + ry * ry;
+        if (tr2 > 25 && tr2 < 256 && ry < 2 && rx > -14 && rx < 10) {
+          c = fur((tr2 > 210 || tr2 < 42 ? 0.75f : 1.0f) * turnDark);
           hit = true;
         }
         // body
@@ -447,9 +447,9 @@ void dogDraw() {
         }
         // long coat hanging down almost to the floor, wavy hem
         if (!hit && by > -24 && fabsf(bx + 3) < 25 + (by + 24) * 0.12f) {
-          float hem = -3.5f + 1.3f * sinf(bx * 0.8f + d.gait * 1.5f) - 3.0f * d.sit * (bx > 0);
+          float hem = -3.5f + 1.3f * fsin(bx * 0.8f + d.gait * 1.5f) - 3.0f * d.sit * (bx > 0);
           if (by < hem) {
-            float strand = 0.95f + 0.05f * sinf(bx * 2.3f);
+            float strand = 0.95f + 0.05f * fsin(bx * 2.3f);
             bool rim = fabsf(bx + 3) > 23.5f + (by + 24) * 0.12f || by > hem - 1.2f;
             c = fur((rim ? 0.75f : 0.98f - 0.1f * (by + 24) / 20) * strand * turnDark);
             hit = true;
@@ -459,8 +459,8 @@ void dogDraw() {
         if (!hit && ly > -5) {
           const float pawX[4] = {-20, -11, 7, 15};
           for (int i = 0; i < 4 && !hit; ++i) {
-            float step = walking * sinf(d.gait + (i & 1 ? 3.14159f : 0) + (i < 2 ? 1.6f : 0)) * 3.0f;
-            float lift = walking * fmaxf(0, sinf(d.gait + (i & 1 ? 3.14159f : 0) + (i < 2 ? 1.6f : 0))) * 1.5f;
+            float step = walking * fsin(d.gait + (i & 1 ? 3.14159f : 0) + (i < 2 ? 1.6f : 0)) * 3.0f;
+            float lift = walking * fmaxf(0, fsin(d.gait + (i & 1 ? 3.14159f : 0) + (i < 2 ? 1.6f : 0))) * 1.5f;
             float ex2 = (lx - pawX[i] - step) / 3.6f, ey2 = (ly + 2.0f + lift) / 2.3f;
             float dp = ex2 * ex2 + ey2 * ey2;
             if (dp < 1.0f) { c = fur((dp > 0.6f ? 0.7f : 0.92f) * turnDark); hit = true; }
@@ -492,7 +492,7 @@ void skyDraw() {
       float dx = x + 0.5f - mx, dy = y + 0.5f - my, d = sqrtf(dx * dx + dy * dy);
       float ex = dx - 8, ey = dy + 5, d2 = sqrtf(ex * ex + ey * ey);
       if (d < mr + 0.5f && d2 > mr - 2) blend(x, y, {255, 240, 190}, fminf(1, mr + 0.5f - d) * fminf(1, d2 - mr + 2.5f));
-      else if (d >= mr) glow(x, y, {255, 240, 190}, 0.06f * expf(-(d - mr) / 4));
+      else if (d >= mr) glow(x, y, {255, 240, 190}, 0.06f * fexpneg((d - mr) / 4));
     }
 }
 
@@ -527,7 +527,7 @@ void grassDraw() {
     for (int x = 0; x < W; ++x) {
       uint32_t h = hash32(x * 31 + 7);
       float blade = 3 + (h & 7);                                 // blade height above the lawn
-      float sway = sinf(now * 1.3f + x * 0.15f) * 0.8f;
+      float sway = fsin(now * 1.3f + x * 0.15f) * 0.8f;
       if (y < GRASS_TOP) {
         int bx = x - (int)(sway * (GRASS_TOP - y) / blade);
         if (y >= GRASS_TOP - blade && (hash32(bx * 31 + 7) & 1))
@@ -574,8 +574,8 @@ void firefliesDraw() {
     if (pulse < 0.15f) continue;
     for (int py = max(stripTop, (int)y - 6); py <= min(stripTop + STRIP_H - 1, (int)y + 6); ++py)
       for (int px = (int)x - 6; px <= (int)x + 6; ++px) {
-        float dx = px + 0.5f - x, dy = py + 0.5f - y, d = sqrtf(dx * dx + dy * dy);
-        glow(px, py, {200, 255, 90}, pulse * (d < 1.3f ? 1.0f : 0.5f * expf(-d / 1.8f)));
+        float dx = px + 0.5f - x, dy = py + 0.5f - y, d2 = dx * dx + dy * dy;
+        glow(px, py, {200, 255, 90}, pulse * (d2 < 1.7f ? 1.0f : 0.5f / (1.0f + d2 * 0.35f)));
       }
   }
 }
@@ -626,8 +626,12 @@ void setMode(Mode m) {
   fallSpeed = m == DOG ? 70.0f : 14.0f;
   groundY = m == DOG ? DOG_FLOOR - 1 : GROUND_Y;
   for (auto& p : pellets) p.alive = false;
+  clockface::invalidate();
 }
 Mode getMode() { return mode; }
+
+bool needsFrame() { return mode != CLOCK || clockface::needsRedraw(); }
+void frameDone() { if (mode == CLOCK) clockface::drawn(); }
 void setOverlay(bool on) { overlay = on; }
 bool getOverlay() { return overlay; }
 

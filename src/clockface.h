@@ -23,5 +23,9 @@ void setTime(time_t epochUtc, int offsetMinutes);
 bool timeValid();
 
 void draw(float now);          // full-screen clock in the current style
+// The full-screen clock only changes once a second: the screen keeps its picture in between.
+bool needsRedraw();
+void drawn();                  // call after a full frame was sent
+void invalidate();             // force a redraw (mode switch)
 void drawOverlay();            // big dim HH:MM behind the animals
 }

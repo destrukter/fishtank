@@ -20,6 +20,19 @@ inline uint16_t shade(Rgb c, float k) {   // k = brightness factor, clamped
   auto ch = [k](float v) { v *= k; return (uint8_t)(v < 0 ? 0 : v > 255 ? 255 : v); };
   return rgb(ch(c.r), ch(c.g), ch(c.b));
 }
+// Fast sine/cosine from a table (the ESP32 FPU has no fast transcendental functions).
+extern float SIN_LUT[257];
+inline float fsin(float x) {
+  float t = x * (256.0f / 6.2831853f);
+  int i = (int)t;
+  if (t < i) --i;
+  float f = t - i;
+  i &= 255;
+  return SIN_LUT[i] + (SIN_LUT[i + 1] - SIN_LUT[i]) * f;
+}
+inline float fcos(float x) { return fsin(x + 1.5707963f); }
+// Cheap stand-in for expf(-x), x >= 0 (soft glows only).
+inline float fexpneg(float x) { return 1.0f / (1.0f + x + 0.5f * x * x); }
 inline float frand(float a, float b) { return a + (b - a) * (random(10000) / 10000.0f); }
 
 inline bool inStrip(int y) { return y >= stripTop && y < stripTop + STRIP_H; }
