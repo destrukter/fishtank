@@ -28,6 +28,9 @@ void draw(float now);          // full-screen clock in the current style
 bool needsRedraw();
 void drawn();                  // call after a full frame was sent
 void invalidate();             // force a redraw (mode switch)
+bool timerToggle();            // stopwatch: start, or stop and show the result; true = now running
+void timerClose();             // hide a stopped result
+const char* timerStatus();     // "off", "running" or "stopped"
 void drawOverlay();            // big dim HH:MM behind the animals
 void prepare();                // before each frame, single-threaded: text layout, overlay cache
 }

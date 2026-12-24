@@ -13,6 +13,7 @@ constexpr size_t CMD_LEN = 128;
 struct Cmd { char text[CMD_LEN + 1]; };
 QueueHandle_t queue;
 NimBLECharacteristic* stateChr;
+NimBLECharacteristic* gameChr;
 
 class ServerCB : public NimBLEServerCallbacks {
   void onConnect(NimBLEServer*, ble_gap_conn_desc* d) override {
@@ -65,6 +66,9 @@ void begin(const char* deviceName) {
   stateChr = svc->createCharacteristic(
       STATE_UUID, NIMBLE_PROPERTY::READ | NIMBLE_PROPERTY::READ_ENC | NIMBLE_PROPERTY::READ_AUTHEN |
                       NIMBLE_PROPERTY::NOTIFY, 512);
+  gameChr = svc->createCharacteristic(
+      GAME_UUID, NIMBLE_PROPERTY::READ | NIMBLE_PROPERTY::READ_ENC | NIMBLE_PROPERTY::READ_AUTHEN |
+                     NIMBLE_PROPERTY::NOTIFY, 512);
   svc->start();
 
   NimBLEAdvertising* adv = NimBLEDevice::getAdvertising();
@@ -85,6 +89,12 @@ bool nextCommand(char* out, size_t len) {
 void publish(const String& json) {
   stateChr->setValue((const uint8_t*)json.c_str(), json.length());
   stateChr->notify();
+}
+
+void publishGame(const String& json) {
+  if (json == gameChr->getValue().c_str()) return;   // unchanged: no notification
+  gameChr->setValue((const uint8_t*)json.c_str(), json.length());
+  gameChr->notify();
 }
 
 }  // namespace ble

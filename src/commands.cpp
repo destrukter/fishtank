@@ -3,16 +3,17 @@
 #include "scene.h"
 #include "imu.h"
 #include "clockface.h"
+#include "aquarium.h"
 
 namespace {
 int bright = 80;
 String lastMsg = "ready";
 
-// Parse a fish index from the token; returns -1 if invalid.
+// Parse a fish slot 0-2 from the token; returns -1 if invalid.
 int fishIndex(const char* tok) {
   if (!tok || !isdigit((unsigned char)tok[0]) || tok[1]) return -1;
   int i = tok[0] - '0';
-  return i < scene::fishCount() ? i : -1;
+  return i < aquarium::MAX_FISH ? i : -1;
 }
 
 bool parseInt(const char* tok, int lo, int hi, int& out) {
@@ -42,9 +43,9 @@ String exec(char* line) {
 
   if (!strcmp(cmd, "feed")) {
     char* a = strtok_r(nullptr, " ", &save);
-    int n = 4;
+    int n = scene::getMode() == scene::DOG ? 1 : 4;
     if (a && !parseInt(a, 1, 10, n)) return "err feed: count 1-10";
-    return "ok dropped " + String(scene::feed(n));
+    return scene::feed(n);
   }
   if (!strcmp(cmd, "bright")) {
     int v;
@@ -57,42 +58,67 @@ String exec(char* line) {
     int i = fishIndex(strtok_r(nullptr, " ", &save));
     char* rest = save;                       // everything after the index
     while (rest && *rest == ' ') ++rest;
-    if (i < 0) return "err name: fish 0-" + String(scene::fishCount() - 1);
+    if (i < 0) return "err name: fish 0-2";
     if (!rest || !*rest) return "err name: missing text";
-    if (strlen(rest) > (size_t)scene::FISH_NAME_MAX) return "err name: max " + String(scene::FISH_NAME_MAX) + " chars";
-    scene::setFishName(i, rest);
-    return "ok name " + String(i);
+    if (strlen(rest) > (size_t)aquarium::FISH_NAME_LEN) return "err name: max " + String(aquarium::FISH_NAME_LEN) + " chars";
+    return aquarium::rename(i, rest);
   }
   if (!strcmp(cmd, "color")) {
     int i = fishIndex(strtok_r(nullptr, " ", &save));
     char* hex = strtok_r(nullptr, " ", &save);
-    if (i < 0) return "err color: fish 0-" + String(scene::fishCount() - 1);
+    if (i < 0) return "err color: fish 0-2";
     char* end;
     if (!hex || strlen(hex) != 6) return "err color: rrggbb";
     uint32_t rgb = strtoul(hex, &end, 16);
     if (*end) return "err color: rrggbb";
-    scene::setFishColor(i, rgb);
-    return "ok color " + String(i);
+    return aquarium::recolor(i, rgb);
   }
-  if (!strcmp(cmd, "size")) {
-    int i = fishIndex(strtok_r(nullptr, " ", &save)), v;
-    if (i < 0) return "err size: fish 0-" + String(scene::fishCount() - 1);
-    if (!parseInt(strtok_r(nullptr, " ", &save), scene::FISH_SIZE_MIN, scene::FISH_SIZE_MAX, v))
-      return "err size: " + String(scene::FISH_SIZE_MIN) + "-" + String(scene::FISH_SIZE_MAX);
-    scene::setFishSize(i, v);
-    return "ok size " + String(i);
+  // ---- the aquarium game ----
+  if (!strcmp(cmd, "buy")) {
+    char* a = strtok_r(nullptr, " ", &save);
+    return aquarium::buy(a ? a : "");
+  }
+  if (!strcmp(cmd, "remove")) {
+    int i = fishIndex(strtok_r(nullptr, " ", &save));
+    if (i < 0) return "err remove: fish 0-2";
+    return aquarium::removeFish(i);
+  }
+  if (!strcmp(cmd, "piranha")) {   // piranha all | piranha <fish>
+    char* a = strtok_r(nullptr, " ", &save);
+    if (!a || !strcmp(a, "all")) return aquarium::piranha(-1);
+    int i = fishIndex(a);
+    if (i < 0) return "err piranha: all or fish 0-2";
+    return aquarium::piranha(i);
+  }
+  if (!strcmp(cmd, "starter")) return aquarium::addStarter();
+  if (!strcmp(cmd, "trim")) { aquarium::trim(); return "ok plants trimmed"; }
+  if (!strcmp(cmd, "game")) return "ok " + aquarium::json();
+  if (!strcmp(cmd, "advance")) {   // test helper: advance <hours>
+    char* a = strtok_r(nullptr, " ", &save);
+    float h = a ? strtof(a, nullptr) : 0;
+    if (h <= 0 || h > 48) return "err advance: hours 0-48";
+    return aquarium::advance(h);
+  }
+  // ---- knocks, without knocking ----
+  if (!strcmp(cmd, "knock")) {   // knock top | side | double
+    char* a = strtok_r(nullptr, " ", &save);
+    if (a && !strcmp(a, "top")) return scene::knockTop();
+    if (a && !strcmp(a, "side")) return scene::knockSide();
+    if (a && !strcmp(a, "double")) return scene::nextMode();
+    return "err knock: top, side or double";
   }
   if (!strcmp(cmd, "mode")) {
     char* m = strtok_r(nullptr, " ", &save);
     if (m && !strcmp(m, "fish")) scene::setMode(scene::FISH);
     else if (m && !strcmp(m, "dog")) scene::setMode(scene::DOG);
     else if (m && !strcmp(m, "clock")) scene::setMode(scene::CLOCK);
-    else return "err mode: fish, dog or clock";
+    else if (m && !strcmp(m, "next")) return scene::nextMode();
+    else return "err mode: fish, dog, clock or next";
     return String("ok mode ") + m;
   }
   if (!strcmp(cmd, "tap")) {
     char* a = strtok_r(nullptr, " ", &save);
-    if (!a) { scene::tap(); return "ok tap"; }   // simulate a knock
+    if (!a) return "ok threshold " + String(imu::threshold(), 2);
     float g = strtof(a, nullptr);
     if (g < 0.05f || g > 3.0f) return "err tap: threshold 0.05-3.0 g";
     imu::setThreshold(g);
@@ -152,8 +178,12 @@ String exec(char* line) {
     if (!parseInt(strtok_r(nullptr, " ", &save), 20, 40, m) || !lcd::setSpeed(m)) return "err spi: 20, 26 or 40";
     return "ok spi " + String(m) + " MHz";
   }
+  if (!strcmp(cmd, "timer")) return clockface::timerToggle() ? "ok timer started" : "ok timer stopped";
   if (!strcmp(cmd, "state")) return "ok " + commands::stateJson();
-  if (!strcmp(cmd, "help")) return "ok commands: feed [n], bright <0-100>, mode fish|dog|clock, clock <style>, text <t>, clockcolor <rrggbb>, overlay on|off, time <epoch> <offset>, name/color/size <i> ..., tap [g], imu, spi <MHz>, state";
+  if (!strcmp(cmd, "help"))
+    return "ok commands: feed [n], mode fish|dog|clock|next, knock top|side|double, buy <species>, remove <i>, "
+           "piranha all|<i>, starter, trim, timer, game, advance <h>, name/color <i> ..., bright, clock <style>, "
+           "text, clockcolor, overlay, sky, time, tap [g], imu, prof, spi, state";
   return "err unknown command";
 }
 }  // namespace
@@ -171,30 +201,27 @@ String run(const char* input) {
   // trim trailing whitespace / newlines
   for (int n = strlen(line); n > 0 && isspace((unsigned char)line[n - 1]); --n) line[n - 1] = 0;
   String reply = exec(line);
-  if (strncmp(line, "state", 5) && strncmp(line, "imu", 3) && strncmp(line, "help", 4) && strncmp(line, "time", 4) && strncmp(line, "prof", 4))
+  if (strncmp(line, "state", 5) && strncmp(line, "imu", 3) && strncmp(line, "help", 4) && strncmp(line, "time", 4) && strncmp(line, "prof", 4) && strncmp(line, "game", 4))
     lastMsg = reply;
   return reply;
 }
 
 String stateJson() {
-  static const char* const MODES[] = {"fish", "dog", "clock"};
   char ccol[7];
   snprintf(ccol, sizeof ccol, "%06x", (unsigned)clockface::color());
-  String s = "{\"v\":2,\"mode\":\"" + String(MODES[scene::getMode()]) +
-             "\",\"clock\":\"" + clockface::styleName(clockface::style()) +
-             "\",\"text\":\"" + jsonEscape(clockface::text()) + "\",\"ccolor\":\"" + ccol +
-             "\",\"sky\":\"" + scene::getSky() +
-             "\",\"overlay\":" + (scene::getOverlay() ? "true" : "false") +
-             ",\"timeset\":" + (clockface::timeValid() ? "true" : "false") +
-             "\",\"imu\":" + String(imu::present() ? "true" : "false") + ",\"bright\":" + String(bright) + ",\"msg\":\"" + jsonEscape(lastMsg.substring(0, 48).c_str()) + "\",\"fish\":[";
-  for (int i = 0; i < scene::fishCount(); ++i) {
-    char col[7];
-    snprintf(col, sizeof col, "%06x", (unsigned)scene::fishColor(i));
-    if (i) s += ',';
-    s += "{\"name\":\"" + jsonEscape(scene::fishName(i)) + "\",\"color\":\"" + col +
-         "\",\"size\":" + String(scene::fishSize(i)) + "}";
-  }
-  return s + "]}";
+  return "{\"v\":3,\"mode\":\"" + String(scene::modeName(scene::getMode())) +
+         "\",\"clock\":\"" + clockface::styleName(clockface::style()) +
+         "\",\"text\":\"" + jsonEscape(clockface::text()) + "\",\"ccolor\":\"" + ccol +
+         "\",\"sky\":\"" + scene::getSky() +
+         "\",\"overlay\":" + (scene::getOverlay() ? "true" : "false") +
+         ",\"timeset\":" + (clockface::timeValid() ? "true" : "false") +
+         ",\"timer\":\"" + clockface::timerStatus() +
+         "\",\"imu\":" + (imu::present() ? "true" : "false") + ",\"tapg\":" + String(imu::threshold(), 2) +
+         ",\"bright\":" + String(bright) + ",\"msg\":\"" + jsonEscape(lastMsg.substring(0, 48).c_str()) + "\"}";
 }
+
+String gameJson() { return aquarium::json(); }
+
+void note(const String& msg) { lastMsg = msg; }
 
 }  // namespace commands

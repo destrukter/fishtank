@@ -30,6 +30,15 @@ uint8_t overlayRowMin[OVL_H], overlayRowMax[OVL_H];   // covered columns per row
 
 const char* const NAMES[] = {"digital", "analog", "neon", "matrix", "text"};
 
+// Stopwatch: a side knock starts it, the next one stops it. The result stays up for a while.
+enum TimerState { T_OFF, T_RUNNING, T_STOPPED };
+TimerState timerState = T_OFF;
+uint32_t timerT0 = 0, timerMs = 0, timerShownUntil = 0;
+int timerTenth = -1;       // tenth of a second shown by the last redraw
+constexpr uint32_t RESULT_MS = 20000;
+
+uint32_t timerElapsed() { return timerState == T_RUNNING ? millis() - timerT0 : timerMs; }
+
 bool localTime(struct tm& t) {
   if (!timeSet) return false;
   time_t now = time(nullptr) + tzOffsetMin * 60;
@@ -350,18 +359,70 @@ bool localMinutes(float& m) {
 
 void invalidate() { dirty = true; }
 
+bool timerToggle() {
+  if (timerState == T_RUNNING) {
+    timerMs = millis() - timerT0;
+    timerState = T_STOPPED;
+    timerShownUntil = millis() + RESULT_MS;
+  } else {
+    timerState = T_RUNNING;
+    timerT0 = millis();
+  }
+  dirty = true;
+  return timerState == T_RUNNING;
+}
+
+void timerClose() { if (timerState == T_STOPPED) { timerState = T_OFF; dirty = true; } }
+
+const char* timerStatus() { return timerState == T_RUNNING ? "running" : timerState == T_STOPPED ? "stopped" : "off"; }
+
+void drawTimer() {
+  Rgb c = hexRgb(clockRgb);
+  const bool neon = curStyle == S_NEON;
+  uint32_t ms = timerElapsed(), sec = ms / 1000;
+  // MM:SS up to an hour, then HH:MM
+  int a = sec / 60, b = sec % 60;
+  if (sec >= 3600) { a = sec / 3600; b = (sec / 60) % 60; }
+  if (a > 99) a = 99;
+  const float w = 44, h = 84, th = neon ? 7 : 10, y = 52;
+  const float xs[4] = {10, 64, 132, 186};
+  int d[4] = {a / 10, a % 10, b / 10, b % 10};
+  for (int i = 0; i < 4; ++i) sevenSeg(d[i], xs[i], y, w, h, th, c, neon);
+  colon(120, y, h, neon ? 4.5f : 5.5f, c, true, neon);
+  char s[24];
+  if (sec < 3600) snprintf(s, sizeof s, "%lu.%lu s", (unsigned long)sec, (unsigned long)(ms / 100 % 10));
+  else snprintf(s, sizeof s, "%lu min", (unsigned long)(sec / 60));
+  textCentered(W / 2, 150, s, 0.75f, neon ? Rgb{255, 255, 255} : c, 0.9f);
+  textCentered(W / 2, 186, timerState == T_RUNNING ? "TIMER  -  knock side to stop" : "STOPPED", 0.42f, c, 0.7f);
+  // running: a dot circling once per second
+  if (timerState == T_RUNNING) {
+    float ang = (ms % 1000) / 1000.0f * 6.2832f;
+    float cx = 120 + fsin(ang) * 112, cy = 120 - fcos(ang) * 112;
+    for (int py = max(stripTop, (int)cy - 4); py <= min(stripTop + STRIP_H - 1, (int)cy + 4); ++py)
+      for (int px = (int)cx - 4; px <= (int)cx + 4; ++px) {
+        float dx = px + 0.5f - cx, dy = py + 0.5f - cy, dd = dx * dx + dy * dy;
+        if (dd < 9) blend(px, py, c, 1);
+      }
+  }
+}
+
 bool needsRedraw() {
+  if (timerState == T_STOPPED && (int32_t)(millis() - timerShownUntil) > 0) { timerState = T_OFF; dirty = true; }
+  if (timerState == T_RUNNING) return dirty || (int)(timerElapsed() / 100) != timerTenth;
   if (dirty) return true;
+  if (timerState == T_STOPPED) return false;
   if (curStyle == S_TEXT || !timeSet) return false;   // nothing moves
   return time(nullptr) % 60 != lastSecond;
 }
 
 void drawn() {
   dirty = false;
+  timerTenth = timerElapsed() / 100;
   lastSecond = time(nullptr) % 60;
 }
 
 void draw(float now) {
+  if (timerState != T_OFF) { drawTimer(); return; }
   switch (curStyle) {
     case S_DIGITAL: drawSegments(false); break;
     case S_NEON: drawSegments(true); break;

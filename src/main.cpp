@@ -55,6 +55,15 @@ static void handle(const char* line, const char* from) {
   String reply = commands::run(line);
   Serial.printf("%s> %s\r\n%s\r\n", from, line, reply.c_str());
   ble::publish(commands::stateJson());
+  ble::publishGame(commands::gameJson());
+}
+
+// A knock did something: log it and tell the app.
+static void knocked(const char* what, const String& reply) {
+  Serial.printf("knock %s> %s\r\n", what, reply.c_str());
+  commands::note(reply);
+  ble::publish(commands::stateJson());
+  ble::publishGame(commands::gameJson());
 }
 
 // Collect a line from the serial port; returns true when one is complete.
@@ -75,7 +84,7 @@ static bool serialLine(char* buf, size_t len) {
 
 void setup() {
   Serial.begin(115200);
-  Serial.println("\r\nFishtank firmware v0.5 (two-core drawing)");
+  Serial.println("\r\nFishtank firmware v0.6 (aquarium game, dog toys, knocks)");
   lcd::begin();
   scene::begin();
   scene::update(0);
@@ -85,6 +94,7 @@ void setup() {
   if (!imu::begin()) Serial.println("imu: not found, taps disabled");
   ble::begin("Fishtank");
   ble::publish(commands::stateJson());
+  ble::publishGame(commands::gameJson());
   Serial.println("Type 'help' for commands.");
 }
 
@@ -98,9 +108,10 @@ void loop() {
 
   while (ble::nextCommand(line, sizeof line)) handle(line, "ble");
   if (serialLine(serialBuf, sizeof serialBuf)) handle(serialBuf, "serial");
-  switch (imu::nextEvent()) {   // knocks on the tank: double = feed (like the stock firmware)
-    case imu::DOUBLE_TAP: handle("feed", "knock"); break;
-    case imu::TAP: scene::tap(); Serial.println("knock> tap"); break;
+  switch (imu::nextEvent()) {   // knocks: top = feed / clock style, double top = next mode, side = per mode
+    case imu::TAP: knocked("top", scene::knockTop()); break;
+    case imu::DOUBLE_TAP: knocked("double", scene::nextMode()); break;
+    case imu::SIDE_TAP: knocked("side", scene::knockSide()); break;
     default: break;
   }
 
@@ -109,6 +120,9 @@ void loop() {
     drawFrame();
     ++frames;
   }
+
+  static uint32_t gameTime = start;   // the game changes slowly (hunger, age): refresh the app now and then
+  if (start - gameTime >= 5000) { ble::publishGame(commands::gameJson()); gameTime = start; }
 
   if (start - statTime >= 10000) {
     Serial.printf("fps=%.1f render=%.1fms max=%.1fms spi=%dMHz free_heap=%u\r\n", frames * 1000.0f / (start - statTime),

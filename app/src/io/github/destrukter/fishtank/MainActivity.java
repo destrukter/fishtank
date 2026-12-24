@@ -62,19 +62,28 @@ public class MainActivity extends Activity {
     static final UUID SERVICE = UUID.fromString("6f1e0001-3c4b-4e0a-9d2b-5a7f1c2e8b10");
     static final UUID CMD = UUID.fromString("6f1e0002-3c4b-4e0a-9d2b-5a7f1c2e8b10");
     static final UUID STATE = UUID.fromString("6f1e0003-3c4b-4e0a-9d2b-5a7f1c2e8b10");
+    static final UUID GAME = UUID.fromString("6f1e0004-3c4b-4e0a-9d2b-5a7f1c2e8b10");
     static final UUID CCCD = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb");
 
     static final int BG = 0xFF0B1020, CARD = 0xFF161E38, TEXT = 0xFFE8ECF8, DIM = 0xFF8A93B0,
             ACCENT = 0xFF00DCFF, ACCENT2 = 0xFFFF50C8;
     static final String[] PALETTE = {"00dcff", "ff7814", "ff50c8", "ffd400", "40ff60", "ff3030",
             "3070ff", "a050ff", "ffffff"};
-    static final int SIZE_MIN = 24, SIZE_MAX = 100;
+    // The store: same species as the firmware (src/aquarium.cpp). {key, name, price, start value, per day}
+    static final Object[][] SPECIES = {
+            {"starter", "Starter fish", 0, 0, 1},
+            {"clown", "Clownfish", 15, 5, 2},
+            {"angel", "Angelfish", 40, 15, 3},
+            {"betta", "Betta", 80, 30, 5},
+            {"koi", "Golden koi", 150, 60, 8},
+    };
+    static final int MAX_FISH = 3;
 
     final Handler ui = new Handler(Looper.getMainLooper());
     BluetoothAdapter adapter;
     BluetoothLeScanner scanner;
     BluetoothGatt gatt;
-    BluetoothGattCharacteristic cmdChr, stateChr;
+    BluetoothGattCharacteristic cmdChr, stateChr, gameChr;
     boolean scanning, connected;
 
     // GATT operation queue
@@ -91,21 +100,27 @@ public class MainActivity extends Activity {
     boolean timeSynced, overlayOn;
     SeekBar brightBar, tapBar;
     TextView brightLabel, tapLabel;
-    LinearLayout controls, fishCards;
+    LinearLayout controls, fishCards, gameCard, storeCard, dogCard, foodCard;
     final List<FishCard> cards = new ArrayList<>();
+    TextView coinsLabel, gameInfo, knockHint, timerLabel, storeInfo;
+    Button piranhaAllBtn, starterBtn, feedBtn, feedLotBtn, timerBtn;
+    final List<Button> buyBtns = new ArrayList<>();
+    int coins, fishCount;
+    boolean hasStarter;
     boolean applying;              // true while the UI is being filled from the tank's state
     long lastBrightSend;
     String mode = "fish";
 
     class FishCard {
         int index;
-        LinearLayout root;
-        TextView title;
+        LinearLayout root, swatchRow;
+        TextView title, info;
+        View hungerFill, hungerRest;
         EditText name;
-        SeekBar size;
-        TextView sizeLabel;
+        Button piranhaBtn, removeBtn;
         final List<View> swatches = new ArrayList<>();
-        String color = "";
+        String color = "", nameNow = "", state = "ok";
+        int value;
     }
 
     // ------------------------------------------------------------------ lifecycle
@@ -252,6 +267,7 @@ public class MainActivity extends Activity {
                 if (svc == null) { setStatus("This device is not a fish tank"); disconnect(); return; }
                 cmdChr = svc.getCharacteristic(CMD);
                 stateChr = svc.getCharacteristic(STATE);
+                gameChr = svc.getCharacteristic(GAME);   // null on older firmware
                 if (cmdChr == null || stateChr == null) { setStatus("Unexpected firmware"); disconnect(); return; }
                 if (g.getDevice().getBondState() != BluetoothDevice.BOND_BONDED)
                     setStatus("Pairing… enter the tank's PIN when asked");
@@ -261,14 +277,14 @@ public class MainActivity extends Activity {
 
         @Override
         public void onCharacteristicRead(BluetoothGatt g, BluetoothGattCharacteristic c, byte[] value, int st) {
-            ui.post(() -> onRead(value, st));
+            ui.post(() -> onRead(c.getUuid(), value, st));
         }
 
         @Override
         public void onCharacteristicRead(BluetoothGatt g, BluetoothGattCharacteristic c, int st) {
             if (Build.VERSION.SDK_INT >= 33) return;   // the newer callback above handles it
             byte[] v = c.getValue();
-            ui.post(() -> onRead(v, st));
+            ui.post(() -> onRead(c.getUuid(), v, st));
         }
 
         @Override
@@ -286,33 +302,41 @@ public class MainActivity extends Activity {
 
         @Override
         public void onCharacteristicChanged(BluetoothGatt g, BluetoothGattCharacteristic c, byte[] value) {
-            ui.post(MainActivity.this::readState);   // the notification may be cut at the MTU: read all of it
+            ui.post(() -> read(c));   // the notification may be cut at the MTU: read all of it
         }
 
         @Override
         public void onCharacteristicChanged(BluetoothGatt g, BluetoothGattCharacteristic c) {
             if (Build.VERSION.SDK_INT >= 33) return;
-            ui.post(MainActivity.this::readState);
+            ui.post(() -> read(c));
         }
     };
 
     void subscribeAndRead() {
         if (gatt == null || stateChr == null) return;
+        subscribe(stateChr);
+        if (gameChr != null) subscribe(gameChr);
+        read(stateChr);
+        if (gameChr != null) read(gameChr);
+    }
+
+    void subscribe(BluetoothGattCharacteristic c) {
         enqueue(() -> {
-            gatt.setCharacteristicNotification(stateChr, true);
-            BluetoothGattDescriptor d = stateChr.getDescriptor(CCCD);
+            gatt.setCharacteristicNotification(c, true);
+            BluetoothGattDescriptor d = c.getDescriptor(CCCD);
             if (d == null) return false;
             d.setValue(BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE);
             return gatt.writeDescriptor(d);
         });
-        readState();
     }
 
-    void readState() {
-        enqueue(() -> gatt != null && gatt.readCharacteristic(stateChr));
+    void read(BluetoothGattCharacteristic c) {
+        if (c == null) return;
+        BluetoothGattCharacteristic own = c.getUuid().equals(GAME) ? gameChr : stateChr;   // ours, not a copy
+        enqueue(() -> gatt != null && own != null && gatt.readCharacteristic(own));
     }
 
-    void onRead(byte[] value, int st) {
+    void onRead(UUID which, byte[] value, int st) {
         opDone();
         if (st != BluetoothGatt.GATT_SUCCESS) {
             // Encrypted characteristic and no bond yet: Android pairs (asks for the PIN), we read again after.
@@ -322,7 +346,9 @@ public class MainActivity extends Activity {
         }
         if (value == null) return;
         try {
-            applyState(new JSONObject(new String(value, StandardCharsets.UTF_8)));
+            JSONObject json = new JSONObject(new String(value, StandardCharsets.UTF_8));
+            if (GAME.equals(which)) { applyGame(json); return; }
+            applyState(json);
             setConnected(true, "Connected to " + gatt.getDevice().getName());
             if (!timeSynced) { timeSynced = true; syncTime(); }
         } catch (Exception e) {
@@ -378,7 +404,20 @@ public class MainActivity extends Activity {
             styleToggle(fishBtn, mode.equals("fish"));
             styleToggle(dogBtn, mode.equals("dog"));
             styleToggle(clockBtn, mode.equals("clock"));
-            fishCards.setVisibility(mode.equals("fish") ? View.VISIBLE : View.GONE);
+            boolean fishMode = mode.equals("fish"), dogMode = mode.equals("dog");
+            gameCard.setVisibility(fishMode ? View.VISIBLE : View.GONE);
+            fishCards.setVisibility(fishMode ? View.VISIBLE : View.GONE);
+            storeCard.setVisibility(fishMode ? View.VISIBLE : View.GONE);
+            dogCard.setVisibility(dogMode ? View.VISIBLE : View.GONE);
+            foodCard.setVisibility(fishMode || dogMode ? View.VISIBLE : View.GONE);
+            feedBtn.setText(dogMode ? "🍗 Chicken wing" : "Feed");
+            feedLotBtn.setText(dogMode ? "3 wings" : "Feed a lot");
+            knockHint.setText(fishMode ? "Knock on top: feed  ·  on a side: trim the plants\nTwice on top: next mode"
+                    : dogMode ? "Knock on top: chicken wing  ·  on a side: throw the ball\nTwice on top: next mode"
+                    : "Knock on top: next style  ·  on a side: start / stop the timer\nTwice on top: next mode");
+            String timer = s.optString("timer", "off");
+            timerBtn.setText(timer.equals("running") ? "⏱ Stop timer" : "⏱ Start timer");
+            styleToggle(timerBtn, timer.equals("running"));
             clockCard.setVisibility(mode.equals("clock") ? View.VISIBLE : View.GONE);
             overlayBtn.setVisibility(mode.equals("clock") ? View.GONE : View.VISIBLE);
             String cs = s.optString("clock", "digital");
@@ -394,23 +433,97 @@ public class MainActivity extends Activity {
             brightLabel.setText(b + " %");
             message.setText(s.optString("msg", ""));
             tapBar.setEnabled(s.optBoolean("imu", false));
-            JSONArray fish = s.optJSONArray("fish");
-            if (fish == null) return;
-            while (cards.size() < fish.length()) addFishCard(cards.size());
-            for (int i = 0; i < fish.length(); i++) {
-                JSONObject f = fish.getJSONObject(i);
-                FishCard c = cards.get(i);
-                c.title.setText(f.optString("name", "Fish " + (i + 1)));
-                if (!c.name.hasFocus()) c.name.setText(f.optString("name", ""));
-                int size = f.optInt("size", 50);
-                c.size.setProgress(size - SIZE_MIN);
-                c.sizeLabel.setText(size + " px");
-                c.color = f.optString("color", "");
-                for (View sw : c.swatches) markSwatch(sw, sw.getTag().equals(c.color));
+            if (s.has("tapg") && !tapBar.isPressed()) {
+                double g = s.optDouble("tapg", 0.3);
+                tapBar.setProgress((int) Math.round(g * 100) - 10);
             }
         } finally {
             applying = false;
         }
+    }
+
+    static String speciesName(String key) {
+        for (Object[] sp : SPECIES) if (sp[0].equals(key)) return (String) sp[1];
+        return key;
+    }
+
+    static String days(double d) {
+        return d < 1 ? String.format(Locale.US, "%.0f hours", d * 12) : String.format(Locale.US, "%.1f days", d);
+    }
+
+    void applyGame(JSONObject g) throws Exception {
+        coins = g.optInt("coins", 0);
+        coinsLabel.setText("🪙 " + coins + (coins == 1 ? " coin" : " coins"));
+        gameInfo.setText("Game day " + String.format(Locale.US, "%.1f", g.optDouble("day", 0))
+                + "  ·  plants growing for " + days(g.optDouble("plants", 0))
+                + "\nOne game day = 12 hours the tank is switched on.");
+        JSONArray fish = g.optJSONArray("fish");
+        if (fish == null) fish = new JSONArray();
+        fishCount = fish.length();
+        boolean pir = g.optBoolean("pir", false);
+        int living = 0, worth = 0;
+        hasStarter = false;
+        for (int i = 0; i < MAX_FISH; i++) {
+            FishCard c = cards.get(i);
+            if (i >= fish.length()) { c.root.setVisibility(View.GONE); continue; }
+            JSONObject f = fish.getJSONObject(i);
+            c.root.setVisibility(View.VISIBLE);
+            String species = f.optString("s", "starter");
+            boolean starter = species.equals("starter");
+            hasStarter |= starter;
+            c.state = f.optString("st", "ok");
+            c.value = f.optInt("val", 0);
+            c.nameNow = f.optString("n", "");
+            boolean dead = c.state.equals("dead");
+            if (!dead) { living++; worth += c.value; }
+            c.title.setText((dead ? "💀 " : "") + c.nameNow + "  ·  " + speciesName(species));
+            if (!c.name.hasFocus()) c.name.setText(c.nameNow);
+            double hun = f.optDouble("hun", 0);
+            if (dead) {
+                c.info.setText("Died of hunger. Remove the skeleton to make room for a new fish.");
+                c.info.setTextColor(0xFFFF8080);
+            } else {
+                c.info.setText("Age " + days(f.optDouble("age", 0)) + "  ·  worth " + c.value + " coins"
+                        + (c.state.equals("starving") ? "\nVery hungry: feed it soon or it dies!" : "\nHunger"));
+                c.info.setTextColor(c.state.equals("starving") ? 0xFFFFB050 : DIM);
+            }
+            // hunger bar: green when fed, red near starving
+            float h = (float) Math.max(0, Math.min(1, hun));
+            ((LinearLayout.LayoutParams) c.hungerFill.getLayoutParams()).weight = h;
+            ((LinearLayout.LayoutParams) c.hungerRest.getLayoutParams()).weight = 1 - h;
+            c.hungerFill.setBackground(rounded(h > 0.75f ? 0xFFFF5050 : h > 0.5f ? 0xFFFFB050 : 0xFF40D070, 4));
+            ((View) c.hungerFill.getParent()).setVisibility(dead ? View.GONE : View.VISIBLE);
+            ((View) c.hungerFill.getParent()).requestLayout();
+            c.color = f.optString("c", "");
+            c.swatchRow.setVisibility(starter && !dead ? View.VISIBLE : View.GONE);
+            for (View sw : c.swatches) markSwatch(sw, sw.getTag().equals(c.color));
+            c.piranhaBtn.setVisibility(dead ? View.GONE : View.VISIBLE);
+            c.piranhaBtn.setText("Piranha: eat (+" + c.value + ")");
+            enable(c.piranhaBtn, !pir);
+            c.removeBtn.setText(dead ? "Remove skeleton" : "Remove");
+            enable(c.removeBtn, !pir);
+        }
+        piranhaAllBtn.setText(pir ? "The piranha is hunting…" : "🐟 Piranha: eat all (+" + worth + " coins)");
+        enable(piranhaAllBtn, !pir && living > 0);
+        boolean full = fishCount >= MAX_FISH;
+        storeInfo.setText(full ? "The tank is full (3 fish). Remove a fish or let the piranha eat one to make room."
+                : (MAX_FISH - fishCount) + " of 3 places free. Prettier fish are worth more and grow in value faster.");
+        for (Button b : buyBtns) enable(b, !full && coins >= (int) b.getTag());
+        starterBtn.setVisibility(hasStarter ? View.GONE : View.VISIBLE);
+        enable(starterBtn, !full);
+    }
+
+    void enable(Button b, boolean on) {
+        b.setEnabled(on);
+        b.setAlpha(on ? 1f : 0.4f);
+    }
+
+    void confirm(String title, String msg, String yes, Runnable r) {
+        new android.app.AlertDialog.Builder(this)
+                .setTitle(title).setMessage(msg)
+                .setPositiveButton(yes, (d, w) -> r.run())
+                .setNegativeButton("Cancel", null)
+                .show();
     }
 
     void setStatus(String s) { status.setText(s); }
@@ -548,16 +661,32 @@ public class MainActivity extends Activity {
         buildClockCard();
 
         // food and knocks
+        knockHint = text("", 13, DIM, false);
+        knockHint.setPadding(0, dp(10), 0, 0);
+        tank.addView(knockHint);
+
         LinearLayout food = card("FOOD");
+        foodCard = food;
         LinearLayout feedRow = row();
-        feedRow.addView(button("Feed", 0xFFFFB050, v -> send("feed 4")), weight(1, 0));
+        feedBtn = button("Feed", 0xFFFFB050, v -> send(mode.equals("dog") ? "feed 1" : "feed 4"));
+        feedLotBtn = button("Feed a lot", 0xFFFF8A30, v -> send(mode.equals("dog") ? "feed 3" : "feed 10"));
+        feedRow.addView(feedBtn, weight(1, 0));
         feedRow.addView(new View(this), new LinearLayout.LayoutParams(dp(10), 1));
-        feedRow.addView(button("Feed a lot", 0xFFFF8A30, v -> send("feed 10")), weight(1, 0));
+        feedRow.addView(feedLotBtn, weight(1, 0));
         food.addView(feedRow);
-        TextView hint = text("Tip: knock twice on the tank to feed, once to startle.", 13, DIM, false);
+        TextView hint = text("Fish must eat at least once per game day (12 hours switched on).", 13, DIM, false);
         hint.setPadding(0, dp(10), 0, 0);
         food.addView(hint);
         controls.addView(food);
+
+        buildGameCards();
+
+        dogCard = card("PLAY WITH THE DOG");
+        LinearLayout dr = row();
+        dr.addView(button("🎾 Throw the ball", 0xFFD8F040, v -> send("knock side")), weight(1, 0));
+        dogCard.addView(dr);
+        dogCard.setVisibility(View.GONE);
+        controls.addView(dogCard);
 
         // brightness
         LinearLayout light = card("BRIGHTNESS");
@@ -578,10 +707,6 @@ public class MainActivity extends Activity {
         light.addView(lr);
         controls.addView(light);
 
-        // one card per fish, created when the state arrives
-        fishCards = new LinearLayout(this);
-        fishCards.setOrientation(LinearLayout.VERTICAL);
-        controls.addView(fishCards);
 
         // tap sensor
         LinearLayout sensor = card("KNOCK SENSITIVITY");
@@ -605,7 +730,11 @@ public class MainActivity extends Activity {
         sensor.addView(th);
         LinearLayout sr = row();
         sr.setPadding(0, dp(10), 0, 0);
-        sr.addView(button("Test knock", 0xFFB9C3E6, v -> send("tap")), weight(1, 0));
+        sr.addView(button("Test: top", 0xFFB9C3E6, v -> send("knock top")), weight(1, 0));
+        sr.addView(new View(this), new LinearLayout.LayoutParams(dp(8), 1));
+        sr.addView(button("Side", 0xFFB9C3E6, v -> send("knock side")), weight(1, 0));
+        sr.addView(new View(this), new LinearLayout.LayoutParams(dp(8), 1));
+        sr.addView(button("Twice", 0xFFB9C3E6, v -> send("knock double")), weight(1, 0));
         sensor.addView(sr);
         controls.addView(sensor);
 
@@ -676,6 +805,11 @@ public class MainActivity extends Activity {
         TextView hint = text("The color is also used for the time in the background.", 13, DIM, false);
         hint.setPadding(0, dp(8), 0, 0);
         clockCard.addView(hint);
+        timerBtn = button("⏱ Start timer", ACCENT, v -> send("timer"));
+        LinearLayout.LayoutParams tp = new LinearLayout.LayoutParams(-1, dp(48));
+        tp.setMargins(0, dp(14), 0, 0);
+        clockCard.addView(timerBtn, tp);
+        styleToggle(timerBtn, false);
         clockCard.setVisibility(View.GONE);
         controls.addView(clockCard);
     }
@@ -690,13 +824,79 @@ public class MainActivity extends Activity {
         send("clock text");
     }
 
+    void buildGameCards() {
+        gameCard = card("AQUARIUM");
+        coinsLabel = text("🪙 0 coins", 26, 0xFFFFD040, true);
+        gameCard.addView(coinsLabel);
+        gameInfo = text("", 13, DIM, false);
+        gameInfo.setPadding(0, dp(4), 0, dp(10));
+        gameCard.addView(gameInfo);
+        LinearLayout r = row();
+        r.addView(button("✂ Trim plants", 0xFF60D080, v -> send("trim")), weight(1, 0));
+        gameCard.addView(r);
+        piranhaAllBtn = button("🐟 Piranha: eat all", 0xFFFF6060, v -> confirm("Release the piranha?",
+                "It eats every living fish in the tank. You get their value in coins.", "Release",
+                () -> send("piranha all")));
+        LinearLayout.LayoutParams pp = new LinearLayout.LayoutParams(-1, dp(52));
+        pp.setMargins(0, dp(10), 0, 0);
+        gameCard.addView(piranhaAllBtn, pp);
+        gameCard.setVisibility(View.GONE);
+        controls.addView(gameCard);
+
+        fishCards = new LinearLayout(this);
+        fishCards.setOrientation(LinearLayout.VERTICAL);
+        controls.addView(fishCards);
+        for (int i = 0; i < MAX_FISH; i++) addFishCard(i);
+
+        storeCard = card("STORE");
+        storeInfo = text("", 13, DIM, false);
+        storeInfo.setPadding(0, 0, 0, dp(8));
+        storeCard.addView(storeInfo);
+        for (Object[] sp : SPECIES) {
+            if (((int) sp[2]) == 0) continue;
+            LinearLayout row = row();
+            row.setPadding(0, dp(6), 0, dp(6));
+            LinearLayout t = new LinearLayout(this);
+            t.setOrientation(LinearLayout.VERTICAL);
+            t.addView(text((String) sp[1], 17, TEXT, true));
+            t.addView(text("Starts at " + sp[3] + " coins, +" + sp[4] + " every day", 13, DIM, false));
+            row.addView(t, new LinearLayout.LayoutParams(0, -2, 1));
+            String key = (String) sp[0];
+            Button b = button("🪙 " + sp[2], 0xFFFFD040, v -> send("buy " + key));
+            b.setTag(sp[2]);
+            row.addView(b, new LinearLayout.LayoutParams(dp(96), dp(46)));
+            storeCard.addView(row);
+            buyBtns.add(b);
+        }
+        starterBtn = button("Add a free starter fish", 0xFFB9C3E6, v -> send("starter"));
+        LinearLayout.LayoutParams sp = new LinearLayout.LayoutParams(-1, dp(48));
+        sp.setMargins(0, dp(10), 0, 0);
+        storeCard.addView(starterBtn, sp);
+        TextView note = text("Starter fish are free and start at 0 coins, +1 a day. Only one at a time.", 13, DIM, false);
+        note.setPadding(0, dp(8), 0, 0);
+        storeCard.addView(note);
+        storeCard.setVisibility(View.GONE);
+        controls.addView(storeCard);
+    }
+
     void addFishCard(int i) {
         FishCard c = new FishCard();
         c.index = i;
         c.root = card(null);
         c.title = text("Fish " + (i + 1), 20, TEXT, true);
-        c.title.setPadding(0, 0, 0, dp(8));
         c.root.addView(c.title);
+        c.info = text("", 13, DIM, false);
+        c.info.setPadding(0, dp(4), 0, dp(4));
+        c.root.addView(c.info);
+        LinearLayout bar = new LinearLayout(this);
+        bar.setBackground(rounded(0xFF0F1630, 4));
+        c.hungerFill = new View(this);
+        c.hungerRest = new View(this);
+        bar.addView(c.hungerFill, new LinearLayout.LayoutParams(0, -1, 0));
+        bar.addView(c.hungerRest, new LinearLayout.LayoutParams(0, -1, 1));
+        LinearLayout.LayoutParams bp = new LinearLayout.LayoutParams(-1, dp(8));
+        bp.setMargins(0, 0, 0, dp(10));
+        c.root.addView(bar, bp);
 
         LinearLayout nr = row();
         c.name = new EditText(this);
@@ -715,8 +915,8 @@ public class MainActivity extends Activity {
         nr.addView(save, new LinearLayout.LayoutParams(dp(110), dp(52)));
         c.root.addView(nr);
 
-        LinearLayout sw = row();
-        sw.setPadding(0, dp(14), 0, dp(6));
+        c.swatchRow = row();
+        c.swatchRow.setPadding(0, dp(14), 0, dp(2));
         for (String hex : PALETTE) {
             View v = new View(this);
             v.setTag(hex);
@@ -724,28 +924,27 @@ public class MainActivity extends Activity {
             v.setOnClickListener(x -> send("color " + c.index + " " + hex));
             LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(0, dp(30), 1);
             p.setMargins(dp(3), 0, dp(3), 0);
-            sw.addView(v, p);
+            c.swatchRow.addView(v, p);
             c.swatches.add(v);
         }
-        c.root.addView(sw);
+        c.root.addView(c.swatchRow);
 
-        LinearLayout zr = row();
-        zr.addView(text("Size", 15, DIM, false), new LinearLayout.LayoutParams(dp(48), -2));
-        c.size = seek(SIZE_MAX - SIZE_MIN);
-        c.sizeLabel = text("", 15, TEXT, true);
-        c.sizeLabel.setGravity(Gravity.END);
-        c.size.setOnSeekBarChangeListener(new SeekDone() {
-            @Override public void onProgressChanged(SeekBar s, int p, boolean user) {
-                c.sizeLabel.setText((p + SIZE_MIN) + " px");
-            }
-            @Override public void onStopTrackingTouch(SeekBar s) {
-                send("size " + c.index + " " + (s.getProgress() + SIZE_MIN));
-            }
+        LinearLayout ar = row();
+        ar.setPadding(0, dp(12), 0, 0);
+        c.piranhaBtn = button("Piranha: eat", 0xFFFF6060, v -> confirm("Feed " + c.nameNow + " to the piranha?",
+                "You get " + c.value + " coins for it.", "Release", () -> send("piranha " + c.index)));
+        c.piranhaBtn.setTextSize(14);
+        c.removeBtn = button("Remove", 0xFFB9C3E6, v -> {
+            if (c.state.equals("dead")) send("remove " + c.index);
+            else confirm("Remove " + c.nameNow + "?", "It leaves the tank. You get no coins for it.", "Remove",
+                    () -> send("remove " + c.index));
         });
-        zr.addView(c.size);
-        zr.addView(c.sizeLabel, new LinearLayout.LayoutParams(dp(64), -2));
-        c.root.addView(zr);
-
+        c.removeBtn.setTextSize(14);
+        ar.addView(c.piranhaBtn, weight(1, 0));
+        ar.addView(new View(this), new LinearLayout.LayoutParams(dp(8), 1));
+        ar.addView(c.removeBtn, weight(1, 0));
+        c.root.addView(ar);
+        c.root.setVisibility(View.GONE);
         fishCards.addView(c.root);
         cards.add(c);
     }

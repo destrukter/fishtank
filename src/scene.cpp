@@ -3,6 +3,7 @@
 #include "scene.h"
 #include "gfx.h"
 #include "clockface.h"
+#include "aquarium.h"
 #include <math.h>
 
 namespace {
@@ -10,256 +11,113 @@ using namespace gfx;
 
 float now = 0;   // scene time in seconds
 
-// ---------- fish ----------
-struct Fish {
-  char name[scene::FISH_NAME_MAX + 1];
-  Rgb color;
-  float len;        // total length in pixels
-  float baseSpeed;  // px/s
-  float x, y, targetY, speed;
-  int dir;          // +1 right, -1 left
-  float face;       // -1..1, eases toward dir; |face| < 1 while turning
-  float phase, bob, timer;
-  float notice;     // seconds before this fish notices a new pellet
-};
+inline uint32_t hash32(uint32_t x) { x ^= x >> 16; x *= 0x7feb352d; x ^= x >> 15; x *= 0x846ca68b; x ^= x >> 16; return x; }
 
-Fish fish[] = {
-  {"Fred",   {0, 220, 255},  72, 28},
-  {"Koi",    {255, 120, 20}, 54, 36},
-  {"Violet", {255, 80, 200}, 38, 46},
-};
-constexpr int NFISH = sizeof fish / sizeof fish[0];
+// ---------- dog toys and food ----------
+// Chicken wings fall from the top, land on the lawn and get eaten in a few bites.
+struct Wing { float x, y, vy, left; bool alive; float tilt; };
+constexpr int NWING = 3;
+Wing wings[NWING];
 
-void fishStart(Fish& f, int i) {
-  f.x = 50 + i * 70;
-  f.y = f.targetY = 50 + i * 45;
-  f.speed = f.baseSpeed;
-  f.dir = (i & 1) ? -1 : 1;
-  f.face = f.dir;
-  f.phase = frand(0, 6.28f);
-  f.bob = frand(0, 6.28f);
-  f.timer = frand(2, 5);
-  f.notice = frand(1.0f, 2.5f);
-}
+// A ball thrown in from the side: flies, bounces off the grass and the glass, rolls out.
+struct Ball { float x, y, vx, vy, spin; bool active, held; } ball;
+constexpr float BALL_R = 6;
 
-// ---------- food ----------
-struct Pellet { float x, y, age; bool alive; };
-constexpr int NPELLET = 10;
-constexpr float GROUND_Y = H - 7, PELLET_LIFE = 30;
-Pellet pellets[NPELLET];
+// Dirt kicked up while the dog digs.
+struct Dirt { float x, y, vx, vy, t; };
+constexpr int NDIRT = 24;
+Dirt dirt[NDIRT];
 
-float fallSpeed = 14.0f;   // px/s; kibble for the dog falls faster than fish flakes
-float groundY = GROUND_Y;  // where food comes to rest
+// The hole the dog digs to leave; it closes again afterwards.
+struct Hole { float x, w, closing; bool active; } hole;
 
-void pelletsUpdate(float dt) {
-  for (auto& p : pellets) {
-    if (!p.alive) continue;
-    p.age += dt;
-    if (p.y < groundY) p.y = fminf(groundY, p.y + dt * fallSpeed);
-    if (p.age > PELLET_LIFE) p.alive = false;
-  }
-}
-
-void pelletDraw(const Pellet& p) {
-  if (!p.alive) return;
-  float fade = p.age > PELLET_LIFE - 5 ? (PELLET_LIFE - p.age) / 5 : 1;   // dissolve
-  float wob = p.y < groundY ? sinf(now * 4.0f + p.x) * 1.2f : 0;
-  int x = (int)(p.x + wob), y = (int)p.y;
-  uint16_t c = shade({230, 150, 60}, fade), d = shade({150, 80, 30}, fade);
-  plot(x, y, c); plot(x + 1, y, c); plot(x, y + 1, d); plot(x + 1, y + 1, d);
-}
-
-inline float headX(const Fish& f) { return f.x + f.face * f.len * 0.48f; }
-
-// Swim toward the nearest pellet; returns true while chasing.
-bool fishChase(Fish& f, float dt) {
-  Pellet* best = nullptr;
-  float bestD = 1e9f, hx = headX(f);
-  for (auto& p : pellets)
-    if (p.alive && p.age >= f.notice) {
-      float d = fabsf(p.x - hx) + fabsf(p.y - f.y);
-      if (d < bestD) { bestD = d; best = &p; }
-    }
-  if (!best) return false;
-  float dx = best->x - f.x;
-  if (fabsf(dx) > f.len * 0.3f) f.dir = dx > 0 ? 1 : -1;
-  f.targetY = best->y;
-  f.speed = f.baseSpeed * 1.7f;
-  float ex = best->x - hx, ey = best->y - f.y, r = fmaxf(5.0f, f.len * 0.15f);
-  if (ex * ex + ey * ey < r * r && fabsf(f.face) > 0.5f) best->alive = false;   // gulp
-  f.timer = 1.0f;                   // calm down shortly after the food is gone
-  return true;
-}
-
-void fishUpdate(Fish& f, float dt) {
-  bool chasing = fishChase(f, dt);
-  if (!chasing) f.timer -= dt;
-  if (!chasing && f.timer <= 0) {   // new plan every few seconds
-    f.timer = frand(3, 8);
-    f.targetY = frand(30, 170);
-    f.speed = f.baseSpeed * frand(0.6f, 1.4f);
-    if (random(100) < 30) f.dir = -f.dir;
-  }
-  float margin = f.len * 0.5f;      // keep the head on screen
-  if (f.dir > 0 && f.x > W - margin) f.dir = -1;
-  if (f.dir < 0 && f.x < margin) f.dir = 1;
-
-  float step = dt * 2.0f;           // a turn takes about a second
-  f.face = f.face < f.dir ? fminf(f.face + step, f.dir) : fmaxf(f.face - step, f.dir);
-  f.x += f.face * f.speed * dt;
-  f.y += (f.targetY - f.y) * fminf(1.0f, dt * (chasing ? 2.0f : 0.5f));
-  f.y = fminf(fmaxf(f.y, f.len * 0.25f), GROUND_Y - f.len * 0.15f);
-  f.phase += dt * (4.0f + f.speed * 0.12f);
-}
-
-// Local fish coordinates: lx forward (head at +), ly down, origin at the fish's x/y.
-void fishDraw(const Fish& f) {
-  const float L = f.len;
-  const float a = L * 0.36f, b = L * 0.22f;        // body half-length / half-height
-  const float bc = L * 0.12f;                      // body center
-  const float tailBase = bc - a * 0.8f, tailLen = L * 0.32f;
-  const float tailEnd = tailBase - tailLen;
-  const float wag = sinf(f.phase) * b * 0.55f;
-  const float eyeX = bc + a * 0.55f, eyeY = -b * 0.18f, eyeR = fmaxf(1.6f, b * 0.24f);
-  const float cy = f.y + sinf(now * 1.3f + f.bob) * 2.0f;
-
-  float fc = f.face;                               // squash while turning
-  if (fabsf(fc) < 0.12f) fc = fc < 0 ? -0.12f : 0.12f;
-  const float front = bc + a, back = tailEnd;
-  int xa = ffloor(f.x + fminf(front * fc, back * fc)) - 1;
-  int xb = -ffloor(-(f.x + fmaxf(front * fc, back * fc))) + 1;
-  int ya = ffloor(cy - b * 1.5f) - 1, yb = -ffloor(-(cy + b * 1.3f + fabsf(wag))) + 1;
-  if (ya < stripTop) ya = stripTop;
-  if (yb >= stripTop + STRIP_H) yb = stripTop + STRIP_H - 1;
-  if (xa < 0) xa = 0;
-  if (xb >= W) xb = W - 1;
-  // A fish seen edge-on (turning) is a bit darker, which reads as depth.
-  const float turnDark = 0.55f + 0.45f * fabsf(f.face);
-
-  const float invFc = 1.0f / fc, invA = 1.0f / a, invB = 1.0f / b;
-  const float invFin = 1.0f / (a * 0.8f), invTail = 1.0f / tailLen;
-  for (int sy = ya; sy <= yb; ++sy) {
-    const float ly = sy + 0.5f - cy;
-    for (int sx = xa; sx <= xb; ++sx) {
-      const float lx = (sx + 0.5f - f.x) * invFc;
-      // eye
-      float ex = lx - eyeX, ey = ly - eyeY;
-      if (ex * ex + ey * ey <= eyeR * eyeR) {
-        float px = ex - eyeR * 0.25f;
-        bool pupil = px * px + ey * ey <= eyeR * eyeR * 0.3f;
-        plot(sx, sy, pupil ? rgb(0, 0, 0) : rgb(240, 240, 240));
-        continue;
-      }
-      // body
-      float nx = (lx - bc) * invA, ny = ly * invB;
-      float d = nx * nx + ny * ny;
-      if (d <= 1.0f) {
-        float k = 1.05f + 0.25f * ny;                         // lighter belly, darker back
-        if (fabsf(lx - (bc + a * 0.3f)) < 0.9f && d < 0.8f) k *= 0.6f;   // gill line
-        if (d > 0.85f) k *= 0.8f;                             // outline
-        plot(sx, sy, shade(f.color, k * turnDark));
-        continue;
-      }
-      // dorsal fin, on top of the body toward the back
-      if (ly < 0 && lx > bc - a * 0.55f && lx < bc + a * 0.25f) {
-        float v = (lx - (bc - a * 0.55f)) * invFin;       // 0 back .. 1 front
-        float top = -b * (0.9f + 0.55f * (1.0f - v));
-        if (ly >= top) { plot(sx, sy, shade(f.color, 0.6f * turnDark)); continue; }
-      }
-      // tail: widens backward, swings with the wag, forked at the end
-      if (lx <= tailBase && lx >= tailEnd) {
-        float u = (tailBase - lx) * invTail;                  // 0 base .. 1 end
-        float c = wag * u * u;
-        float hh = b * (0.2f + 0.85f * u);
-        float dy = fabsf(ly - c);
-        if (dy <= hh && !(u > 0.75f && dy < (u - 0.75f) * b * 2.4f))
-          plot(sx, sy, shade(f.color, (0.75f - 0.2f * u) * turnDark));
-      }
-    }
-  }
-}
-
-// ---------- seaweed ----------
-struct Weed { float x, height, phase, width; Rgb color; };
-Weed weeds[] = {
-  {22, 120, 0.0f, 4.0f, {20, 160, 60}},
-  {40, 80, 1.7f, 3.0f, {40, 200, 80}},
-  {120, 60, 3.1f, 3.0f, {30, 180, 70}},
-  {190, 140, 4.4f, 4.5f, {20, 150, 50}},
-  {214, 95, 2.2f, 3.5f, {60, 210, 90}},
-};
-
-void weedDraw(const Weed& w) {
-  int top = H - (int)w.height;
-  for (int y = max(top, stripTop); y < min(H, stripTop + STRIP_H); ++y) {
-    float t = (H - y) / w.height;                            // 0 base .. 1 tip
-    float sway = sinf(now * 1.1f + w.phase + t * 2.6f) * 14.0f * t
-               + sinf(now * 2.3f + w.phase * 2.0f + t * 5.0f) * 2.0f * t;
-    float hw = w.width * (1.0f - 0.75f * t);
-    float cx = w.x + sway;
-    span(y, (int)(cx - hw), (int)(cx + hw), shade(w.color, 0.55f + 0.6f * t));
-    // a darker vein down the middle
-    plot((int)cx, y, shade(w.color, 0.35f + 0.4f * t));
-  }
-}
-
-// ---------- ground ----------
-void groundDraw() {
-  for (int y = max(H - 5, stripTop); y < min(H, stripTop + STRIP_H); ++y)
-    for (int x = 0; x < W; ++x) {
-      uint32_t h = (x * 374761393u + y * 668265263u) ^ 0x5bd1e995;   // fixed speckle
-      h = (h ^ (h >> 13)) * 1274126177u;
-      float k = 0.25f + 0.25f * ((h >> 24) / 255.0f) - 0.04f * (H - 1 - y);
-      plot(x, y, shade({200, 160, 100}, k));
-    }
-}
-
-// ---------- bubbles ----------
-struct Bubble { float x0, y, r, speed, phase; };
-constexpr int NBUB = 12;
-Bubble bubbles[NBUB];
-
-void bubbleSpawn(Bubble& b, bool anywhere) {
-  // most bubbles come from a stream at the right, the rest from random spots
-  b.x0 = random(100) < 60 ? frand(150, 160) : frand(10, W - 10);
-  b.r = frand(1.5f, 4.0f);
-  b.y = anywhere ? frand(0, H) : H + b.r;
-  b.speed = frand(18, 40) + b.r * 4;
-  b.phase = frand(0, 6.28f);
-}
-
-void bubbleDraw(const Bubble& b) {
-  float bx = b.x0 + sinf(now * 3.0f + b.phase) * 2.5f;
-  int ya = max((int)(b.y - b.r) - 1, stripTop), yb = min((int)(b.y + b.r) + 1, stripTop + STRIP_H - 1);
-  for (int y = ya; y <= yb; ++y)
-    for (int x = (int)(bx - b.r) - 1; x <= (int)(bx + b.r) + 1; ++x) {
-      float dx = x + 0.5f - bx, dy = y + 0.5f - b.y, d = fsqrt(dx * dx + dy * dy);
-      if (d > b.r) continue;
-      if (d > b.r - 1.2f) plot(x, y, rgb(140, 200, 255));               // rim
-      else if (dx < 0 && dy < 0 && d < b.r * 0.6f && d > b.r * 0.2f)
-        plot(x, y, rgb(230, 245, 255));                                  // highlight
-    }
-}
-
-// ---------- dog: a white Shih Tzu walking on the tank floor ----------
+// ---------- dog: a white Shih Tzu in the garden ----------
+// It never turns around on screen. It walks off one side and later comes back from a random side,
+// now and then drops in from the top, or digs a hole and disappears into it.
 // Local coordinates (before scaling): lx forward (head at +), ly up is negative, 0 = floor.
-enum DogState { WALK, STAND, SIT, EAT, HOP };
+enum DogState { WALK, STAND, SIT, EAT, HOP, DIG, SINK, AWAY, DROP };
 struct Dog {
   float x = 120, face = 1, scale = 1.3f;
   int dir = 1;
   DogState state = STAND;
-  float stateTime = 2, targetX = 120;
+  float stateTime = 2, targetX = 120, speed = 28;
   float gait = 0, wag = 0, wagSpeed = 6, sit = 0, hop = 0, hopT = 0, eat = 0, blink = 0, nextBlink = 3;
-  bool tongue = false;
-  Pellet* meal = nullptr;
+  float sink = 0, vy = 0, dig = 0;
+  bool tongue = false, carrying = false;
+  Wing* meal = nullptr;
 } dog;
 
 constexpr float DOG_FLOOR = H - 9;   // paws on the grass
-constexpr float DOG_HEAD_X = 26;   // head center, local
+constexpr float DOG_HEAD_X = 26;     // head center, local
+constexpr float DOG_OFF = 64;        // this far past the edge, the dog is out of sight
 
-inline float dogHeadScreenX() { return dog.x + dog.face * DOG_HEAD_X * dog.scale; }
+inline float dogHeadScreenX() { return dog.x + dog.dir * DOG_HEAD_X * dog.scale; }
+inline float dogMouthX() { return dog.x + dog.dir * (DOG_HEAD_X + 9) * dog.scale; }
+inline bool dogVisible() { return dog.state != AWAY; }
+inline bool dogOnGround() { return dog.state != AWAY && dog.state != DROP && dog.state != SINK; }
 
 void dogSet(DogState s, float t) { dog.state = s; dog.stateTime = t; }
+
+void dogWalkTo(float x, float speed) {
+  dog.targetX = x;
+  dog.speed = speed;
+  dogSet(WALK, 30);
+}
+// Out of sight on the side it faces.
+float exitX() { return dog.dir > 0 ? W + DOG_OFF + 2 : -DOG_OFF - 2; }
+
+void dogHop() {
+  if (!dogOnGround() || dog.state == HOP || dog.state == DIG) return;
+  dog.hopT = 0;
+  dog.tongue = true;
+  dogSet(HOP, 1);
+}
+
+// Something it wants on the ground: food first, then the ball. Returns the point for the mouth.
+bool dogGoal(float& gx, Wing*& wing) {
+  wing = nullptr;
+  float best = 1e9f;
+  for (auto& w : wings)
+    if (w.alive && w.y > DOG_FLOOR - 40) {
+      float d = fabsf(w.x - dogHeadScreenX());
+      if (d < best) { best = d; wing = &w; }
+    }
+  if (wing) { gx = wing->x; return true; }
+  if (ball.active && !ball.held && !dog.carrying && ball.y > DOG_FLOOR - 50) { gx = ball.x; return true; }
+  return false;
+}
+
+void dogComeBack() {
+  Dog& d = dog;
+  d.carrying = false;
+  ball.held = false;
+  d.sink = 0;
+  d.meal = nullptr;
+  if (random(100) < 7) {            // rarely: drop in from the top
+    d.dir = random(2) ? 1 : -1;
+    d.x = frand(60, W - 60);
+    d.hop = DOG_FLOOR + 10;         // fully above the screen
+    d.vy = 0;
+    dogSet(DROP, 5);
+    Serial.println("[dog] drops in from the top");
+    return;
+  }
+  d.dir = random(2) ? 1 : -1;       // from a random side
+  d.x = d.dir > 0 ? -DOG_OFF : W + DOG_OFF;
+  d.hop = 0;
+  dogWalkTo(d.dir > 0 ? frand(60, 150) : frand(90, W - 60), 30);
+}
+
+void dirtKick(float dt) {
+  static float acc = 0;
+  acc += dt * 30;
+  for (auto& p : dirt) {
+    if (acc < 1) break;
+    if (p.t > 0) continue;
+    p = {hole.x + frand(-6, 6), DOG_FLOOR - 1, -dog.dir * frand(30, 90), -frand(60, 140), frand(0.8f, 1.4f)};
+    acc -= 1;
+  }
+}
 
 void dogUpdate(float dt) {
   Dog& d = dog;
@@ -268,75 +126,271 @@ void dogUpdate(float dt) {
   d.blink -= dt;
   d.nextBlink -= dt;
   if (d.nextBlink <= 0) { d.blink = 0.15f; d.nextBlink = frand(2.5f, 6); }
+  d.face = d.dir;                   // never turns on screen
 
-  // food on (or near) the floor wins over everything except a hop
-  if (d.state != HOP && d.state != EAT) {
-    Pellet* best = nullptr;
-    float bestD = 1e9f;
-    for (auto& p : pellets)
-      if (p.alive && p.y > groundY - 30) {
-        float dd = fabsf(p.x - dogHeadScreenX());
-        if (dd < bestD) { bestD = dd; best = &p; }
+  // food or a ball on the ground: go there if it is ahead, or run off and come back from a side
+  if (d.state == WALK || d.state == STAND || d.state == SIT) {
+    float gx;
+    Wing* w;
+    if (dogGoal(gx, w)) {
+      float ahead = (gx - dogMouthX()) * d.dir;
+      float sp = w ? 48 : 70;
+      if (ahead > -4) {
+        float tx = gx - d.dir * (DOG_HEAD_X + 9) * d.scale;
+        if (d.state != WALK || fabsf(d.targetX - tx) > 2) dogWalkTo(tx, sp);
+      } else if (d.state != WALK || d.targetX != exitX()) {
+        dogWalkTo(exitX(), sp + 15);   // behind it: around the long way
       }
-    if (best) {
-      d.meal = best;
-      // stand so the head ends up over the pellet
-      int want = best->x > d.x ? 1 : -1;
-      if (fabsf(best->x - d.x) > DOG_HEAD_X * d.scale * 1.4f || want == d.dir) d.dir = want;
-      d.targetX = best->x - d.dir * DOG_HEAD_X * d.scale;
-      if (d.state != WALK) dogSet(WALK, 10);
+      d.meal = w;
+    } else {
+      d.meal = nullptr;
     }
   }
 
   switch (d.state) {
     case WALK: {
-      float dx = d.targetX - d.x;
-      if (fabsf(dx) > 3) d.dir = dx > 0 ? 1 : -1;
-      float speed = d.meal ? 45 : 28;
-      if (fabsf(dx) <= 2 && fabsf(d.face - d.dir) < 0.05f) {
-        if (d.meal && d.meal->alive && fabsf(d.meal->x - dogHeadScreenX()) < 8) dogSet(EAT, 1.2f);
-        else { d.meal = nullptr; random(100) < 40 ? dogSet(SIT, frand(3, 7)) : dogSet(STAND, frand(1.5f, 4)); }
+      float left = (d.targetX - d.x) * d.dir;
+      if (left <= 0.5f) {
+        d.x = d.targetX;
+        if (d.x > W + DOG_OFF || d.x < -DOG_OFF) {                        // gone
+          if (d.carrying) { ball.active = ball.held = false; d.carrying = false; }
+          dogSet(AWAY, frand(1.5f, 6));
+          break;
+        }
+        if (d.meal && d.meal->alive && fabsf(d.meal->x - dogMouthX()) < 10) { dogSet(EAT, 3.2f); break; }
+        if (ball.active && !ball.held && !d.carrying && fabsf(ball.x - dogMouthX()) < 10 && ball.y > DOG_FLOOR - 20) {
+          ball.held = true;                                               // got it!
+          d.carrying = true;
+          d.tongue = false;
+          dogHop();
+          break;
+        }
+        if (d.carrying) { dogWalkTo(exitX(), 40); break; }                // proudly off with the ball
+        int r = random(100);
+        if (r < 6 && d.x > 50 && d.x < W - 50) {                          // rarely: dig a hole and leave
+          hole = {d.x + d.dir * 8, 0, 0, true};
+          dogSet(DIG, 3.0f);
+          Serial.println("[dog] digs a hole");
+        } else if (r < 40) dogSet(SIT, frand(3, 7));
+        else dogSet(STAND, frand(1.5f, 4));
       } else {
-        d.x += d.face * speed * dt * fminf(1.0f, fabsf(dx) / 6);
-        d.gait += dt * speed * 0.35f;
+        d.x += d.dir * d.speed * dt * fminf(1.0f, left / 6 + 0.3f);
+        d.gait += dt * d.speed * 0.35f;
       }
-      d.wagSpeed = d.meal ? 14 : 7;
+      d.wagSpeed = d.meal || ball.active ? 14 : 7;
       break;
     }
     case EAT:
       d.eat = fminf(1, d.eat + dt * 5);
       d.wagSpeed = 16;
-      if (d.stateTime < 0.6f && d.meal && d.meal->alive) d.meal->alive = false;   // munch
-      if (d.stateTime <= 0) { d.meal = nullptr; dogSet(STAND, 1.0f); d.tongue = true; }
+      if (d.meal && d.meal->alive) {
+        // four bites, with chewing in between
+        float bites = ffloor((3.2f - d.stateTime) / 0.7f) + 1;
+        d.meal->left = fmaxf(0, 1 - bites * 0.25f);
+        if (d.stateTime <= 0.3f) d.meal->alive = false;
+      }
+      if (d.stateTime <= 0) { d.meal = nullptr; d.tongue = true; dogHop(); }
       break;
     case HOP:
       d.hopT += dt;
-      d.hop = sinf(fminf(d.hopT / 0.45f, 1.0f) * 3.14159f) * 18;
+      d.hop = fsin(fminf(d.hopT / 0.45f, 1.0f) * 3.14159f) * 18;
       d.wagSpeed = 18;
-      if (d.hopT >= 0.45f) { d.hop = 0; dogSet(STAND, 1.5f); }
+      if (d.hopT >= 0.45f) {
+        d.hop = 0;
+        if (d.carrying) dogWalkTo(exitX(), 40);
+        else dogSet(STAND, 1.5f);
+      }
+      break;
+    case DIG:
+      d.dig += dt * 14;
+      d.eat = fminf(0.7f, d.eat + dt * 3);   // head down
+      d.wagSpeed = 12;
+      hole.w = fminf(64, hole.w + dt * 30);
+      dirtKick(dt);
+      if (d.stateTime <= 0) { dogSet(SINK, 3); d.vy = 0; }
+      break;
+    case SINK:
+      d.vy += dt * 120;
+      d.sink += d.vy * dt;
+      d.wagSpeed = 20;
+      if (d.sink > 110) { hole.closing = 1; dogSet(AWAY, frand(3, 8)); }
+      break;
+    case DROP:
+      d.vy += dt * 500;
+      d.hop -= d.vy * dt;
+      d.wagSpeed = 20;
+      if (d.hop <= 0) { d.hop = 0; d.tongue = true; dogSet(STAND, 0.1f); dogHop(); }
+      break;
+    case AWAY:
+      if (d.stateTime <= 0 && !hole.active) dogComeBack();
       break;
     case SIT:
     case STAND:
       d.wagSpeed = d.state == SIT ? 4 : 7;
       if (d.stateTime <= 0) {
         d.tongue = random(100) < 35;
-        d.targetX = frand(55, W - 55);
-        dogSet(WALK, 20);
+        float t = d.x + d.dir * frand(50, 150);
+        if (t < 45 || t > W - 45 || random(100) < 25) t = exitX();      // off for a while
+        dogWalkTo(t, 28);
       }
       break;
   }
-  if (d.state != EAT) d.eat = fmaxf(0, d.eat - dt * 4);
+  if (d.state != EAT && d.state != DIG) d.eat = fmaxf(0, d.eat - dt * 4);
   d.sit += ((d.state == SIT ? 1.0f : 0.0f) - d.sit) * fminf(1, dt * 4);
-  d.face = d.face < d.dir ? fminf(d.face + dt * 2.5f, d.dir) : fmaxf(d.face - dt * 2.5f, d.dir);
-  d.x = fminf(fmaxf(d.x, 40), W - 40);
+
+  // the hole closes up once the dog is gone
+  if (hole.active && hole.closing > 0) {
+    hole.closing -= dt * 0.4f;
+    hole.w = 64 * fmaxf(0, hole.closing);
+    if (hole.closing <= 0) hole.active = false;
+  }
+  for (auto& p : dirt)
+    if (p.t > 0) {
+      p.t -= dt;
+      p.vy += dt * 400;
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+      if (p.y > DOG_FLOOR + 2) p.t = 0;
+    }
 }
 
-void dogHop() {
-  if (dog.state == HOP) return;
-  dog.hopT = 0;
-  dog.tongue = true;
-  dog.meal = nullptr;
-  dogSet(HOP, 1);
+void wingsUpdate(float dt) {
+  for (auto& w : wings) {
+    if (!w.alive) continue;
+    if (w.y < DOG_FLOOR - 2) {
+      w.vy += dt * 400;
+      w.y = fminf(DOG_FLOOR - 2, w.y + w.vy * dt);
+      if (w.y >= DOG_FLOOR - 2) {
+        if (w.vy > 120) { w.vy = -w.vy * 0.3f; w.y = DOG_FLOOR - 2.1f; } else w.vy = 0;   // a small bounce
+      }
+    }
+  }
+}
+
+void ballUpdate(float dt) {
+  Ball& b = ball;
+  if (!b.active) return;
+  if (b.held) {                       // in the dog's mouth
+    if (!dogVisible() || !dog.carrying) { b.active = b.held = false; return; }
+    const float s = dog.scale;
+    float headY = -46 - 4 * dog.sit + 12 * dog.eat;
+    b.x = dog.x + dog.dir * (DOG_HEAD_X + 11) * s;
+    b.y = DOG_FLOOR - dog.hop + dog.sink + (headY + 10) * s;
+    return;
+  }
+  const float floorY = DOG_FLOOR - BALL_R + 1;
+  b.vy += dt * 420;
+  b.x += b.vx * dt;
+  b.y += b.vy * dt;
+  b.spin += b.vx * dt / BALL_R;
+  if (b.y > floorY) {
+    b.y = floorY;
+    if (fabsf(b.vy) > 40) b.vy = -b.vy * 0.6f; else b.vy = 0;
+    b.vx *= 1 - fminf(1, dt * 0.9f);  // grass slows it down
+  }
+  if (b.x < BALL_R && b.vx < 0) { b.x = BALL_R; b.vx = -b.vx * 0.6f; }       // bounces off the glass
+  if (b.x > W - BALL_R && b.vx > 0) { b.x = W - BALL_R; b.vx = -b.vx * 0.6f; }
+}
+
+// Thrown from the side behind the dog, so it lands in front of it.
+void throwBall() {
+  Ball& b = ball;
+  if (b.held) return;
+  int from = dogVisible() ? -dog.dir : (random(2) ? 1 : -1);   // -1 = from the left
+  b = {};
+  b.active = true;
+  b.x = from < 0 ? 2 : W - 2;
+  b.y = frand(70, 120);
+  b.vx = -from * frand(120, 190);
+  b.vy = -frand(80, 160);
+}
+
+void dropWing() {
+  for (auto& w : wings)
+    if (!w.alive) {
+      float x = frand(30, W - 30);
+      if (dogOnGround()) {             // in front of the dog if there is room
+        float ahead = dog.x + dog.dir * frand(75, 120);
+        if (ahead > 20 && ahead < W - 20) x = ahead;
+      }
+      w = {x, -12, 0, 1, true, frand(-0.25f, 0.25f)};
+      return;
+    }
+}
+
+// ---------- drawing the toys ----------
+// Thick line (capsule) of width w.
+void seg(float x0, float y0, float x1, float y1, float w, Rgb c, float a = 1) {
+  const float dx = x1 - x0, dy = y1 - y0, l2 = dx * dx + dy * dy, inv = l2 > 0 ? 1 / l2 : 0, r = w / 2 + 0.5f;
+  for (int y = max(stripTop, (int)(fminf(y0, y1) - r)); y <= min(stripTop + STRIP_H - 1, (int)(fmaxf(y0, y1) + r)); ++y)
+    for (int x = max(0, (int)(fminf(x0, x1) - r)); x <= min(W - 1, (int)(fmaxf(x0, x1) + r)); ++x) {
+      float qx = x + 0.5f - x0, qy = y + 0.5f - y0, t = (qx * dx + qy * dy) * inv;
+      t = t < 0 ? 0 : t > 1 ? 1 : t;
+      float ex = qx - t * dx, ey = qy - t * dy, d2 = ex * ex + ey * ey;
+      if (d2 < r * r) blend(x, y, c, fminf(1, r - fsqrt(d2)) * a);
+    }
+}
+
+// A fried chicken wing: crispy golden meat and a bone sticking out. Bites take the meat away.
+void wingDraw(const Wing& w) {
+  constexpr float S = 1.9f;                                   // overall size
+  if (!w.alive || w.y + 12 * S < stripTop || w.y - 12 * S > stripTop + STRIP_H) return;
+  const float fl = dogVisible() && dogHeadScreenX() > w.x ? -1 : 1;   // meat toward the dog, bone away
+  const float ct = fcos(w.tilt), st = fsin(w.tilt) * fl;
+  const float meat = 0.25f + 0.75f * w.left;                  // what is left of the meat
+  const float ma = 9 * S * meat, mb = 5.5f * S, mcx = (3 - 9 * (1 - meat)) * S;
+  const float cy = w.y - mb * 0.6f;                           // resting on the grass
+  // bone: from the meat to a knobbly end on the right
+  float r0 = mcx + ma * 0.6f, r1 = 12 * S;
+  float bx0 = w.x + fl * r0 * ct, by0 = cy + r0 * st, bx1 = w.x + fl * r1 * ct, by1 = cy + r1 * st;
+  seg(bx0, by0, bx1, by1, 2.6f * S, {240, 232, 210});
+  seg(bx1 - fl * st * 1.7f * S, by1 + ct * 1.7f * S, bx1 + fl * st * 1.7f * S, by1 - ct * 1.7f * S, 3.2f * S, {250, 244, 225});
+  for (int y = max(stripTop, (int)(cy - 8 * S)); y <= min(stripTop + STRIP_H - 1, (int)(cy + 8 * S)); ++y)
+    for (int x = max(0, (int)(w.x - 12 * S)); x <= min(W - 1, (int)(w.x + 12 * S)); ++x) {
+      float px = (x + 0.5f - w.x) * fl, py = y + 0.5f - cy;
+      float lx = px * ct + py * st - mcx, ly = -px * st + py * ct;
+      float nx = lx / ma, ny = ly / mb, d = nx * nx + ny * ny;
+      float bulge = 1 + 0.25f * (-nx);                        // a drumette: thicker toward the left
+      if (d * (1 / (bulge * bulge)) > 1) continue;
+      uint32_t h = hash32((uint32_t)(x * 31 + y * 977) ^ (uint32_t)(w.x * 13));
+      float k = 1.05f - 0.35f * ny - (d > 0.8f ? 0.25f : 0) + ((h & 7) == 0 ? -0.25f : (h & 7) == 1 ? 0.18f : 0);
+      Rgb c = (h >> 8 & 3) == 0 ? Rgb{235, 150, 50} : Rgb{205, 115, 35};   // crispy specks
+      if (w.left < 1 && nx > 0.72f) c = {245, 215, 190};                   // bitten edge: white meat
+      plot(x, y, shade(c, k));
+    }
+}
+
+void ballDraw() {
+  const Ball& b = ball;
+  if (!b.active) return;
+  const float r = BALL_R;
+  for (int y = max(stripTop, (int)(b.y - r - 1)); y <= min(stripTop + STRIP_H - 1, (int)(b.y + r + 1)); ++y)
+    for (int x = max(0, (int)(b.x - r - 1)); x <= min(W - 1, (int)(b.x + r + 1)); ++x) {
+      float dx = x + 0.5f - b.x, dy = y + 0.5f - b.y, d2 = dx * dx + dy * dy;
+      if (d2 > r * r) continue;
+      // tennis ball: yellow-green with a white seam that rolls with it
+      float cs = fcos(b.spin), sn = fsin(b.spin);
+      float u = dx * cs - dy * sn, v = dx * sn + dy * cs;
+      float seam = fabsf(v - 0.12f * u * u * (u > 0 ? 1 : -1) * 0.8f);
+      float k = 1.1f - 0.08f * (dx + dy) - (d2 > r * r * 0.7f ? 0.2f : 0);
+      plot(x, y, seam < 0.7f ? shade({250, 250, 240}, k) : shade({200, 235, 40}, k));
+    }
+}
+
+void holeDraw() {
+  if (!hole.active || hole.w < 1) return;
+  const float cy = DOG_FLOOR + 1, a = hole.w / 2, bh = fmaxf(1.5f, hole.w * 0.09f);
+  for (int y = max(stripTop, (int)(cy - bh - 1)); y <= min(stripTop + STRIP_H - 1, (int)(cy + bh + 2)); ++y)
+    for (int x = max(0, (int)(hole.x - a - 3)); x <= min(W - 1, (int)(hole.x + a + 3)); ++x) {
+      float nx = (x + 0.5f - hole.x) / a, ny = (y + 0.5f - cy) / bh, d = nx * nx + ny * ny;
+      if (d < 1) plot(x, y, rgb(18, 10, 4));
+      else if (d < 1.6f) plot(x, y, shade({120, 80, 45}, 1.1f - 0.4f * (d - 1)));   // dirt rim
+    }
+}
+
+void dirtDraw() {
+  for (auto& p : dirt)
+    if (p.t > 0) { blend((int)p.x, (int)p.y, {130, 85, 45}, 1); blend((int)p.x + 1, (int)p.y, {100, 65, 35}, 0.8f); }
 }
 
 // fur color: slightly warm white, darker toward the bottom, gray at the outline
@@ -344,12 +398,14 @@ inline uint16_t fur(float k) { return shade({250, 248, 240}, k); }
 
 void dogDraw() {
   const Dog& d = dog;
+  if (!dogVisible()) return;
   const float s = d.scale;
   float fc = d.face;
   if (fabsf(fc) < 0.15f) fc = fc < 0 ? -0.15f : 0.15f;
   const float walking = d.state == WALK ? 1.0f : 0.0f;
   const float bounce = walking * fabsf(fsin(d.gait)) * 1.5f;
-  const float baseY = DOG_FLOOR - d.hop;
+  const float baseY = DOG_FLOOR - d.hop + d.sink;
+  const float dig = d.state == DIG ? fsin(d.dig) : 0;     // front paws scrabbling
   // the body tips back when sitting; the head rises a little and dips when eating
   const float tilt = -0.32f * d.sit;
   const float ct = fcos(tilt), st = fsin(tilt);
@@ -360,6 +416,7 @@ void dogDraw() {
 
   int xa = (int)(d.x - 46 * s) - 1, xb = (int)(d.x + 46 * s) + 1;
   int ya = max((int)(baseY - 74 * s) - 1, stripTop), yb = min((int)baseY + 1, stripTop + STRIP_H - 1);
+  if (d.sink > 0) yb = min(yb, (int)DOG_FLOOR);           // the part in the hole is hidden
   xa = max(xa, 0); xb = min(xb, W - 1);
 
   const float invX = 1.0f / (fc * s), invS = 1.0f / s;
@@ -370,6 +427,7 @@ void dogDraw() {
       float ph = fsin(d.gait + (i & 1 ? 3.14159f : 0) + (i < 2 ? 1.6f : 0));
       pawCx[i] = pawX[i] + walking * ph * 3.0f;
       pawLift[i] = walking * fmaxf(0, ph) * 1.5f;
+      if (i >= 2) { pawCx[i] += dig * 3; pawLift[i] += fmaxf(0, dig) * 3; }
     }
   }
   for (int sy = ya; sy <= yb; ++sy) {
@@ -481,12 +539,13 @@ void dogDraw() {
       if (hit) plot(sx, sy, c);
     }
   }
-  // soft shadow on the sand
-  for (int x = (int)(d.x - 28 * s); x <= (int)(d.x + 28 * s); ++x) blend(x, (int)DOG_FLOOR + 1, {0, 0, 0}, 0.5f);
+  // soft shadow on the grass, smaller while the dog is in the air
+  if (d.sink > 0) return;
+  float sw = 28 * s * fmaxf(0.3f, 1 - d.hop / 150);
+  for (int x = (int)(d.x - sw); x <= (int)(d.x + sw); ++x) blend(x, (int)DOG_FLOOR + 1, {0, 0, 0}, 0.5f * fmaxf(0.3f, 1 - d.hop / 150));
 }
 
 // ---------- night garden (dog mode background) ----------
-inline uint32_t hash32(uint32_t x) { x ^= x >> 16; x *= 0x7feb352d; x ^= x >> 15; x *= 0x846ca68b; x ^= x >> 16; return x; }
 constexpr int GRASS_TOP = H - 16;
 
 // ---- day and night: follows the local time once the app has set it ----
@@ -742,51 +801,59 @@ inline bool part(int i) { return parts >> i & 1; }
 
 namespace scene {
 
-int fishCount() { return NFISH; }
-const char* fishName(int i) { return fish[i].name; }
-uint32_t fishColor(int i) {
-  return ((uint32_t)fish[i].color.r << 16) | ((uint32_t)fish[i].color.g << 8) | (uint32_t)fish[i].color.b;
-}
-int fishSize(int i) { return (int)fish[i].len; }
-
-void setFishName(int i, const char* name) {
-  strncpy(fish[i].name, name, FISH_NAME_MAX);
-  fish[i].name[FISH_NAME_MAX] = 0;
-}
-void setFishColor(int i, uint32_t rgb) {
-  fish[i].color = {(float)((rgb >> 16) & 255), (float)((rgb >> 8) & 255), (float)(rgb & 255)};
-}
-void setFishSize(int i, int len) {
-  fish[i].len = constrain(len, FISH_SIZE_MIN, FISH_SIZE_MAX);
-  fish[i].baseSpeed = 20 + (FISH_SIZE_MAX - fish[i].len) * 0.4f;   // small fish are quicker
-}
-
-int feed(int n) {
-  int dropped = 0;
-  for (auto& p : pellets)
-    if (!p.alive && dropped < n) {
-      p = {frand(40, W - 40), frand(-12, 0), 0, true};
-      ++dropped;
-    }
-  return dropped;
-}
-
 void begin() {
   moonInit();
   grassInit();
   randomSeed(esp_random());
-  for (int i = 0; i < NFISH; ++i) fishStart(fish[i], i);
-  for (auto& b : bubbles) bubbleSpawn(b, true);
+  aquarium::begin();
 }
 
 void setMode(Mode m) {
+  if (m == mode) return;
   mode = m;
-  fallSpeed = m == DOG ? 70.0f : 14.0f;
-  groundY = m == DOG ? DOG_FLOOR - 1 : GROUND_Y;
-  for (auto& p : pellets) p.alive = false;
+  for (auto& w : wings) w.alive = false;
   clockface::invalidate();
 }
 Mode getMode() { return mode; }
+const char* modeName(Mode m) { static const char* const N[] = {"fish", "dog", "clock"}; return N[m]; }
+
+String nextMode() {
+  setMode((Mode)((mode + 1) % 3));
+  return String("ok mode ") + modeName(mode);
+}
+
+String feed(int n) {
+  if (mode == DOG) {
+    auto count = [] { int c = 0; for (auto& w : wings) c += w.alive; return c; };
+    int before = count();
+    for (int i = 0; i < n && i < NWING; ++i) dropWing();
+    int k = count() - before;
+    if (!k) return "err the dog still has food";
+    return k == 1 ? String("ok a chicken wing for the dog") : "ok " + String(k) + " chicken wings for the dog";
+  }
+  if (mode == FISH) return "ok dropped " + String(aquarium::feed(n));
+  return "err feed: switch to fish or dog";
+}
+
+String knockTop() {
+  switch (mode) {
+    case FISH: return feed(4);
+    case DOG: return feed(1);
+    default: {
+      clockface::timerClose();
+      clockface::setStyle((clockface::Style)((clockface::style() + 1) % clockface::S_NSTYLE));
+      return String("ok clock ") + clockface::styleName(clockface::style());
+    }
+  }
+}
+
+String knockSide() {
+  switch (mode) {
+    case FISH: aquarium::trim(); return "ok plants trimmed";
+    case DOG: throwBall(); return "ok ball thrown";
+    default: return clockface::timerToggle() ? "ok timer started" : "ok timer stopped";
+  }
+}
 
 bool setSky(const char* m) {
   if (!strcmp(m, "auto")) skyMode = SKY_AUTO;
@@ -802,27 +869,13 @@ void frameDone() { if (mode == CLOCK) clockface::drawn(); }
 void setOverlay(bool on) { overlay = on; }
 bool getOverlay() { return overlay; }
 
-void tap() {   // a single knock on the tank
-  if (mode == CLOCK) return;
-  if (mode == DOG) { dogHop(); return; }
-  for (auto& f : fish) {   // startled: dart away for a moment
-    f.dir = random(2) ? 1 : -1;
-    f.speed = f.baseSpeed * 3.0f;
-    f.timer = 0.8f;
-  }
-}
-
 void update(float dt) {
   now += dt;
-  if (mode == CLOCK) return;
-  pelletsUpdate(dt);
-  if (mode == FISH) {
-    for (auto& f : fish) fishUpdate(f, dt);
-    for (auto& b : bubbles) {
-      b.y -= b.speed * dt;
-      if (b.y < -b.r - 2) bubbleSpawn(b, false);
-    }
-  } else {
+  aquarium::tick(dt);      // the fish keep living (and getting hungry) in every mode
+  if (mode == FISH) aquarium::update(dt);
+  if (mode == DOG) {
+    wingsUpdate(dt);
+    ballUpdate(dt);
     dogUpdate(dt);
   }
 }
@@ -842,11 +895,7 @@ void render(int top, uint16_t* out) {
       break;
     case FISH:
       if (overlay && part(0)) clockface::drawOverlay();
-      if (part(1)) for (auto& w : weeds) weedDraw(w);
-      if (part(2)) groundDraw();
-      if (part(3)) for (auto& p : pellets) pelletDraw(p);
-      if (part(4)) for (auto& f : fish) fishDraw(f);
-      if (part(5)) for (auto& b : bubbles) bubbleDraw(b);
+      if (part(1)) aquarium::draw();
       break;
     case DOG:
       if (part(1)) skyDraw();
@@ -855,8 +904,9 @@ void render(int top, uint16_t* out) {
       if (part(2)) kennelDraw();
       if (part(3)) flowersDraw();
       if (part(4)) grassDraw();
-      if (part(5)) for (auto& p : pellets) pelletDraw(p);
-      if (part(6)) dogDraw();
+      if (part(5)) holeDraw();
+      if (part(6)) { dogDraw(); ballDraw(); dirtDraw(); }
+      if (part(5)) for (auto& w : wings) wingDraw(w);
       if (part(7)) { firefliesDraw(); butterfliesDraw(); }
       break;
   }
@@ -864,8 +914,8 @@ void render(int top, uint16_t* out) {
 
 String profile() {
   static const char* const NAMES[3][8] = {
-    {"overlay", "weeds", "ground", "food", "fish", "bubbles", nullptr, nullptr},
-    {"overlay", "sky+clouds", "kennel", "flowers", "grass", "food", "dog", "flies"},
+    {"overlay", "aquarium", nullptr, nullptr, nullptr, nullptr, nullptr, nullptr},
+    {"overlay", "sky+clouds", "kennel", "flowers", "grass", "hole+food", "dog+ball", "flies"},
     {"clock", nullptr, nullptr, nullptr, nullptr, nullptr, nullptr, nullptr},
   };
   uint16_t* tmp = (uint16_t*)malloc(W * STRIP_H * 2);

@@ -3,7 +3,7 @@
 #include <Arduino.h>
 
 namespace imu {
-enum Event { NONE, TAP, DOUBLE_TAP };
+enum Event { NONE, TAP, DOUBLE_TAP, SIDE_TAP };   // TAP / DOUBLE_TAP = on top
 
 bool begin();                 // scans the bus, logs what it finds; false if no sensor
 bool present();

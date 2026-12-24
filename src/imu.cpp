@@ -84,6 +84,8 @@ void task(void*) {
   float lx = 0, ly = 0, lz = 1;
   bool primed = false;
   uint32_t lastTap = 0, pendingTap = 0, movingUntil = 0;
+  int sampling = 0;
+  float ex = 0, ey = 0, ez = 0;
   TickType_t wake = xTaskGetTickCount();
   for (;;) {
     vTaskDelayUntil(&wake, pdMS_TO_TICKS(5));
@@ -114,28 +116,38 @@ void task(void*) {
     }
     if (moving) {                                    // forget anything half-detected
       pendingTap = 0;
+      sampling = 0;
       if (peak > thresholdG) lastTap = now;
       continue;
     }
 
     if (peak > thresholdG && now - lastTap > REFRACTORY_MS) {
-      // log the raw spike so we can learn which face was tapped
-      float ax = fabsf(dx), ay = fabsf(dy), az = fabsf(dz);
-      const char* axis = ax >= ay && ax >= az ? (dx > 0 ? "+X" : "-X")
-                       : ay >= az ? (dy > 0 ? "+Y" : "-Y") : (dz > 0 ? "+Z" : "-Z");
-      Serial.printf("[tap] t=%lu.%03lu axis=%s peak=%.2fg d=(%+.2f %+.2f %+.2f) g=(%+.2f %+.2f %+.2f)\r\n",
-                    now / 1000, now % 1000, axis, peak, dx, dy, dz, lx, ly, lz);
       lastPeak = peak;
-      if (pendingTap && now - pendingTap >= DOUBLE_MIN_MS && now - pendingTap <= DOUBLE_MAX_MS) {
-        imu::Event e = imu::DOUBLE_TAP;
-        xQueueSend(events, &e, 0);
-        pendingTap = 0;
-      } else {
-        pendingTap = now;
-      }
       lastTap = now;
+      sampling = 6;                                  // judge the direction over the first 30 ms
+      ex = ey = ez = 0;
     }
-    if (pendingTap && now - pendingTap > DOUBLE_MAX_MS) {   // no second tap came
+    if (sampling > 0) {
+      ex += dx * dx; ey += dy * dy; ez += dz * dz;
+      if (--sampling == 0) {
+        // Top knocks push along Z (the sensor lies flat); side knocks along X or Y.
+        bool top = ez > ex + ey;
+        const char* face = top ? "top" : ex > ey ? "side-X" : "side-Y";
+        Serial.printf("[tap] t=%lu.%03lu %s peak=%.2fg energy=(%.2f %.2f %.2f) g=(%+.2f %+.2f %+.2f)\r\n",
+                      lastTap / 1000, lastTap % 1000, face, (float)lastPeak, ex, ey, ez, lx, ly, lz);
+        if (!top) {
+          imu::Event e = imu::SIDE_TAP;
+          xQueueSend(events, &e, 0);
+        } else if (pendingTap && lastTap - pendingTap >= DOUBLE_MIN_MS && lastTap - pendingTap <= DOUBLE_MAX_MS) {
+          imu::Event e = imu::DOUBLE_TAP;
+          xQueueSend(events, &e, 0);
+          pendingTap = 0;
+        } else {
+          pendingTap = lastTap;
+        }
+      }
+    }
+    if (pendingTap && now - pendingTap > DOUBLE_MAX_MS) {   // no second top tap came
       imu::Event e = imu::TAP;
       xQueueSend(events, &e, 0);
       pendingTap = 0;
