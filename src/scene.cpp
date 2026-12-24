@@ -15,7 +15,7 @@ inline uint32_t hash32(uint32_t x) { x ^= x >> 16; x *= 0x7feb352d; x ^= x >> 15
 
 // ---------- dog toys and food ----------
 // Chicken wings fall from the top, land on the lawn and get eaten in a few bites.
-struct Wing { float x, y, vy, left; bool alive; float tilt; };
+struct Wing { float x, y, vy, left; bool alive; float tilt, flip; };   // flip: -1 = bone points left
 constexpr int NWING = 3;
 Wing wings[NWING];
 
@@ -57,6 +57,18 @@ inline bool dogVisible() { return dog.state != AWAY; }
 inline bool dogOnGround() { return dog.state != AWAY && dog.state != DROP && dog.state != SINK; }
 
 void dogSet(DogState s, float t) { dog.state = s; dog.stateTime = t; }
+
+// Next place to stop: anywhere in the space still ahead, or walk off when there is little room left.
+float nextStop() {
+  constexpr float MARGIN = 38;
+  const float x = dog.x, far = dog.dir > 0 ? W - MARGIN : MARGIN;
+  const float room = (far - x) * dog.dir;
+  if (room < 25 || random(100) < 20) return dog.dir > 0 ? W + DOG_OFF + 2 : -DOG_OFF - 2;
+  // on screen: anywhere ahead; just coming in: anywhere across the screen
+  const float near = x < 0 || x > W ? (dog.dir > 0 ? MARGIN : W - MARGIN) : x + dog.dir * 20;
+  float a = fminf(near, far), b = fmaxf(near, far);
+  return frand(a, b);
+}
 
 void dogWalkTo(float x, float speed) {
   dog.targetX = x;
@@ -105,7 +117,7 @@ void dogComeBack() {
   d.dir = random(2) ? 1 : -1;       // from a random side
   d.x = d.dir > 0 ? -DOG_OFF : W + DOG_OFF;
   d.hop = 0;
-  dogWalkTo(d.dir > 0 ? frand(60, 150) : frand(90, W - 60), 30);
+  dogWalkTo(nextStop(), 30);
 }
 
 void dirtKick(float dt) {
@@ -229,9 +241,7 @@ void dogUpdate(float dt) {
       d.wagSpeed = d.state == SIT ? 4 : 7;
       if (d.stateTime <= 0) {
         d.tongue = random(100) < 35;
-        float t = d.x + d.dir * frand(50, 150);
-        if (t < 45 || t > W - 45 || random(100) < 25) t = exitX();      // off for a while
-        dogWalkTo(t, 28);
+        dogWalkTo(nextStop(), frand(24, 34));
       }
       break;
   }
@@ -313,7 +323,9 @@ void dropWing() {
         float ahead = dog.x + dog.dir * frand(75, 120);
         if (ahead > 20 && ahead < W - 20) x = ahead;
       }
-      w = {x, -12, 0, 1, true, frand(-0.25f, 0.25f)};
+      // the meat faces the dog, the bone points away; it keeps that direction
+      float fl = dogOnGround() ? (dog.x > x ? -1.0f : 1.0f) : (random(2) ? 1.0f : -1.0f);
+      w = {x, -12, 0, 1, true, frand(-0.25f, 0.25f), fl};
       return;
     }
 }
@@ -335,7 +347,7 @@ void seg(float x0, float y0, float x1, float y1, float w, Rgb c, float a = 1) {
 void wingDraw(const Wing& w) {
   constexpr float S = 1.9f;                                   // overall size
   if (!w.alive || w.y + 12 * S < stripTop || w.y - 12 * S > stripTop + STRIP_H) return;
-  const float fl = dogVisible() && dogHeadScreenX() > w.x ? -1 : 1;   // meat toward the dog, bone away
+  const float fl = w.flip;
   const float ct = fcos(w.tilt), st = fsin(w.tilt) * fl;
   const float meat = 0.25f + 0.75f * w.left;                  // what is left of the meat
   const float ma = 9 * S * meat, mb = 5.5f * S, mcx = (3 - 9 * (1 - meat)) * S;

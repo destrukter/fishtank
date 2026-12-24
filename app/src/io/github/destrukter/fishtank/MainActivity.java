@@ -106,7 +106,8 @@ public class MainActivity extends Activity {
     Button piranhaAllBtn, starterBtn, feedBtn, feedLotBtn, timerBtn;
     final List<Button> buyBtns = new ArrayList<>();
     int coins, fishCount;
-    boolean hasStarter;
+    boolean hasStarter, cacheRefreshed;
+    TextView noFish, fishHeader;
     boolean applying;              // true while the UI is being filled from the tank's state
     long lastBrightSend;
     String mode = "fish";
@@ -204,6 +205,7 @@ public class MainActivity extends Activity {
             stopScan();
             BluetoothDevice dev = result.getDevice();
             setStatus("Connecting…");
+            cacheRefreshed = false;
             gatt = dev.connectGatt(MainActivity.this, false, gattCallback, BluetoothDevice.TRANSPORT_LE);
         }
 
@@ -267,7 +269,16 @@ public class MainActivity extends Activity {
                 if (svc == null) { setStatus("This device is not a fish tank"); disconnect(); return; }
                 cmdChr = svc.getCharacteristic(CMD);
                 stateChr = svc.getCharacteristic(STATE);
-                gameChr = svc.getCharacteristic(GAME);   // null on older firmware
+                gameChr = svc.getCharacteristic(GAME);
+                if (gameChr == null && !cacheRefreshed) {
+                    // Android remembers a paired device's services: after a firmware update it may not
+                    // know the game characteristic yet. Forget the cached list and look again.
+                    cacheRefreshed = true;
+                    refreshCache(g);
+                    ui.postDelayed(g::discoverServices, 600);
+                    return;
+                }
+                if (gameChr == null) setStatus("The tank's firmware has no game yet: please update it");
                 if (cmdChr == null || stateChr == null) { setStatus("Unexpected firmware"); disconnect(); return; }
                 if (g.getDevice().getBondState() != BluetoothDevice.BOND_BONDED)
                     setStatus("Pairing… enter the tank's PIN when asked");
@@ -311,6 +322,13 @@ public class MainActivity extends Activity {
             ui.post(() -> read(c));
         }
     };
+
+    static void refreshCache(BluetoothGatt g) {
+        try {
+            g.getClass().getMethod("refresh").invoke(g);   // hidden API, present on all Android versions
+        } catch (Exception ignored) {
+        }
+    }
 
     void subscribeAndRead() {
         if (gatt == null || stateChr == null) return;
@@ -460,6 +478,8 @@ public class MainActivity extends Activity {
         JSONArray fish = g.optJSONArray("fish");
         if (fish == null) fish = new JSONArray();
         fishCount = fish.length();
+        fishHeader.setText("YOUR FISH  ·  " + fishCount + " OF " + MAX_FISH);
+        noFish.setVisibility(fishCount == 0 ? View.VISIBLE : View.GONE);
         boolean pir = g.optBoolean("pir", false);
         int living = 0, worth = 0;
         hasStarter = false;
@@ -843,8 +863,12 @@ public class MainActivity extends Activity {
         gameCard.setVisibility(View.GONE);
         controls.addView(gameCard);
 
-        fishCards = new LinearLayout(this);
-        fishCards.setOrientation(LinearLayout.VERTICAL);
+        // overview of the fish in the tank: one entry per fish
+        fishCards = card("YOUR FISH");
+        fishHeader = (TextView) fishCards.getChildAt(0);
+        noFish = text("No fish in the tank. Buy one in the store below, or add a free starter fish.", 14, DIM, false);
+        fishCards.addView(noFish);
+        fishCards.setVisibility(View.GONE);
         controls.addView(fishCards);
         for (int i = 0; i < MAX_FISH; i++) addFishCard(i);
 
@@ -883,6 +907,8 @@ public class MainActivity extends Activity {
         FishCard c = new FishCard();
         c.index = i;
         c.root = card(null);
+        c.root.setBackground(rounded(0xFF1F2A4C, 14));
+        ((LinearLayout.LayoutParams) c.root.getLayoutParams()).setMargins(0, i == 0 ? 0 : dp(10), 0, 0);
         c.title = text("Fish " + (i + 1), 20, TEXT, true);
         c.root.addView(c.title);
         c.info = text("", 13, DIM, false);

@@ -45,6 +45,7 @@ struct Fish {
   // animation
   float x, y, targetY, speed, face, phase, bob, timer, notice, dieT;
   int dir;
+  bool entering;                // swimming in from the side, not on screen yet
 };
 Fish fish[MAX_FISH];
 int nFish = 0;
@@ -59,10 +60,12 @@ float lengthOf(const Fish& f) {
 }
 float baseSpeed(const Fish& f) { return 22 + (80 - lengthOf(f)) * 0.4f; }
 
+// New fish swim in from a random side.
 void placeFish(Fish& f) {
-  f.x = frand(40, W - 40);
-  f.y = f.targetY = frand(50, 160);
   f.dir = random(2) ? 1 : -1;
+  f.x = f.dir > 0 ? -lengthOf(f) * 0.6f : W + lengthOf(f) * 0.6f;
+  f.entering = true;
+  f.y = f.targetY = frand(50, 160);
   f.face = f.dir;
   f.speed = baseSpeed(f);
   f.phase = frand(0, 6.28f);
@@ -157,7 +160,8 @@ bool fishChase(Fish& f) {
   float ex = best->x - hx, ey = best->y - f.y, r = fmaxf(7.0f, L * 0.2f);
   float rel = (best->x - f.x) * f.dir;                   // along the swim direction, from the middle
   if (rel < -L * 0.1f) f.dir = -f.dir;                   // behind its middle: turn around
-  f.targetY = best->y;
+  // aim where falling food will be in a moment, or the fish trails behind it all the way down
+  f.targetY = best->y < GROUND_Y ? fminf(GROUND_Y, best->y + 14.0f * 0.4f) : best->y;
   // slow down close to the food so the mouth does not overshoot
   f.speed = baseSpeed(f) * 1.7f * fminf(1, fmaxf(0.25f, (fabsf(ex) + fabsf(ey)) / 40));
   // gulp: near the mouth, or touching the front half of the body
@@ -180,11 +184,25 @@ void fishUpdate(Fish& f, float dt) {
   }
   if (f.state == SKELETON) return;
   const bool starving = hunger(f) >= STARVING;
+  const float margin = L * 0.6f + 4;      // keeps the whole fish on screen
+  if (f.entering) {                       // straight in until it is fully visible
+    f.speed = baseSpeed(f) * 1.2f;
+    f.x += f.dir * f.speed * dt;
+    f.face = f.dir;
+    f.phase += dt * (4.0f + f.speed * 0.12f);
+    if (f.x > margin && f.x < W - margin) { f.entering = false; f.timer = frand(1, 3); }
+    return;
+  }
   bool chasing = fishChase(f);
   bool fleeing = false;
   if (pir.active && !chasing) {           // keep away from the piranha
     float dx = f.x - pir.x;
-    if (fabsf(dx) < 90) { f.dir = dx > 0 ? 1 : -1; f.speed = baseSpeed(f) * 2.2f; fleeing = true; }
+    if (fabsf(dx) < 90) {
+      f.dir = dx > 0 ? 1 : -1;
+      f.speed = baseSpeed(f) * 2.2f;
+      f.targetY = pir.y < 120 ? 180 : 50;   // dodge up or down too
+      fleeing = true;
+    }
   }
   if (!chasing && !fleeing) f.timer -= dt;
   if (!chasing && !fleeing && f.timer <= 0) {   // new plan every few seconds
@@ -194,13 +212,15 @@ void fishUpdate(Fish& f, float dt) {
     if (random(100) < 30) f.dir = -f.dir;
   }
   if (starving && !chasing) f.targetY = fmaxf(f.targetY, GROUND_Y - L * 0.22f - 4);   // tired, near the ground
-  float margin = L * 0.5f;                // keep the head on screen
   if (f.dir > 0 && f.x > W - margin) f.dir = -1;
   if (f.dir < 0 && f.x < margin) f.dir = 1;
   float step = dt * 2.0f;                 // a turn takes about a second
   f.face = f.face < f.dir ? fminf(f.face + step, f.dir) : fmaxf(f.face - step, f.dir);
   f.x += f.face * f.speed * dt;
-  f.y += (f.targetY - f.y) * fminf(1.0f, dt * (chasing ? 2.0f : 0.5f));
+  f.x = fminf(fmaxf(f.x, margin * 0.8f), W - margin * 0.8f);   // cornered fish stay in view
+  float vy = (f.targetY - f.y) * (chasing ? 4.0f : 0.5f);   // up/down: quick when food is near
+  vy = fminf(fmaxf(vy, -60.0f), 60.0f);
+  f.y += vy * fminf(dt, 0.25f);
   f.y = fminf(fmaxf(f.y, L * 0.25f), GROUND_Y - L * 0.15f);
   f.phase += dt * ((starving ? 2.0f : 4.0f) + f.speed * 0.12f);
 }
@@ -230,13 +250,16 @@ void piranhaUpdate(float dt) {
   if (!pir.leaving && prey >= 0) {
     float hx = pir.x + pir.face * 34, hy = pir.y;
     float ex = fish[prey].x - hx, ey = fish[prey].y - hy;
-    if (ex * ex + ey * ey < 20 * 20) {    // chomp
+    // chomp, but only where you can see it: the prey and the piranha's head fully on screen
+    const float pm = lengthOf(fish[prey]) * 0.55f;
+    bool visible = fish[prey].x > pm && fish[prey].x < W - pm && hx > 12 && hx < W - 12;
+    if (visible && ex * ex + ey * ey < 20 * 20) {
       int v = value(fish[prey]);
       coins += v;
       char s[8];
       snprintf(s, sizeof s, "+%d", v);
       popup(fish[prey].x, fish[prey].y - 10, s);
-      Serial.printf("[game] piranha ate %s (+%d coins, now %ld)\r\n", fish[prey].name, v, (long)coins);
+      Serial.printf("[game] piranha ate %s at x=%.0f (+%d coins, now %ld)\r\n", fish[prey].name, fish[prey].x, v, (long)coins);
       removeAt(prey);
       if (pir.target >= 0) pir.leaving = true;   // only that one
       pir.gulp = 1;
@@ -558,7 +581,7 @@ void load() {
     f.born = g.fish[i].born;
     f.lastFed = g.fish[i].lastFed;
     placeFish(f);
-    if (f.state == SKELETON) f.x = g.fish[i].x;
+    if (f.state == SKELETON) { f.x = g.fish[i].x; f.entering = false; }
   }
   Serial.printf("[game] loaded: day %.2f, %ld coins, %d fish\r\n", gameSec / DAY_SECONDS, (long)coins, nFish);
 }
@@ -767,5 +790,3 @@ String json() {
 void saveNow() { save(); }
 
 }  // namespace aquarium
-// DBG
-namespace aquarium { void dbg() { for (auto& p : pellets) if (p.alive) printf("p %.0f,%.0f | ", p.x, p.y); printf("fish %.0f,%.0f face %.2f dir %d spd %.0f L %.0f\n", fish[0].x, fish[0].y, fish[0].face, fish[0].dir, fish[0].speed, lengthOf(fish[0])); } }
