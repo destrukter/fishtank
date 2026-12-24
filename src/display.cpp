@@ -1,30 +1,51 @@
 #include "display.h"
-#include <SPI.h>
+#include <driver/spi_master.h>
+#include <driver/gpio.h>
 
 namespace {
 constexpr int PIN_MOSI = 23, PIN_SCLK = 18, PIN_DC = 2, PIN_RST = 4, PIN_BL = 5;
-constexpr uint32_t SPI_HZ = 20000000;   // tested speed
-constexpr uint8_t MADCTL = 0x40;        // MX: the cube mirrors the picture (CLAUDE.md, view 2)
+constexpr uint8_t MADCTL = 0x40;          // MX: the cube mirrors the picture (CLAUDE.md, view 2)
+constexpr int BL_CHANNEL = 0, BL_BITS = 8;
+constexpr int MAX_STRIP_BYTES = lcd::W * 40 * 2;
 
-void begin() { SPI.beginTransaction(SPISettings(SPI_HZ, MSBFIRST, SPI_MODE3)); }
-void end() { SPI.endTransaction(); }
-void cmd(uint8_t c) { digitalWrite(PIN_DC, LOW); SPI.write(c); digitalWrite(PIN_DC, HIGH); }
+spi_device_handle_t dev = nullptr;
+int mhz = 40;
+spi_transaction_t trans[2];
+int nextTrans = 0, inFlight = 0;
 
-void window(int x, int y, int w, int h) {   // offsets are 0/0 in this orientation
-  cmd(0x2A); SPI.write16(x); SPI.write16(x + w - 1);
-  cmd(0x2B); SPI.write16(y); SPI.write16(y + h - 1);
-  cmd(0x2C);
+// DC is set right before each transaction starts: user = 0 command, 1 data.
+void IRAM_ATTR preTransfer(spi_transaction_t* t) { gpio_set_level((gpio_num_t)PIN_DC, (int)(intptr_t)t->user); }
+
+void addDevice() {
+  spi_device_interface_config_t cfg = {};
+  cfg.mode = 3;
+  cfg.clock_speed_hz = mhz * 1000000;
+  cfg.spics_io_num = -1;                  // no CS on this board
+  cfg.queue_size = 3;
+  cfg.pre_cb = preTransfer;
+  cfg.flags = SPI_DEVICE_NO_DUMMY;
+  ESP_ERROR_CHECK(spi_bus_add_device(VSPI_HOST, &cfg, &dev));
 }
+
+void send(bool data, const uint8_t* bytes, size_t n) {   // blocking, only when nothing is queued
+  if (!n) return;
+  spi_transaction_t t = {};
+  t.length = n * 8;
+  t.user = (void*)(intptr_t)(data ? 1 : 0);
+  if (n <= 4) { t.flags = SPI_TRANS_USE_TXDATA; memcpy(t.tx_data, bytes, n); }
+  else t.tx_buffer = bytes;
+  spi_device_polling_transmit(dev, &t);
+}
+void cmd(uint8_t c) { send(false, &c, 1); }
+void data(std::initializer_list<uint8_t> d) { send(true, d.begin(), d.size()); }
 }  // namespace
 
 namespace lcd {
 
-constexpr int BL_CHANNEL = 0, BL_BITS = 8;
-
 void brightness(int percent) {
   percent = constrain(percent, 0, 100);
   int duty = (percent * 255 + 50) / 100;
-  ledcWrite(BL_CHANNEL, 255 - duty);   // active LOW: full duty = dark
+  ledcWrite(BL_CHANNEL, 255 - duty);      // active LOW: full duty = dark
 }
 
 void begin() {
@@ -32,30 +53,78 @@ void begin() {
   ledcSetup(BL_CHANNEL, 5000, BL_BITS);
   ledcAttachPin(PIN_BL, BL_CHANNEL);
   brightness(0);
-  SPI.begin(PIN_SCLK, -1, PIN_MOSI, -1);
+
+  spi_bus_config_t bus = {};
+  bus.mosi_io_num = PIN_MOSI;
+  bus.miso_io_num = -1;
+  bus.sclk_io_num = PIN_SCLK;
+  bus.quadwp_io_num = -1;
+  bus.quadhd_io_num = -1;
+  bus.max_transfer_sz = MAX_STRIP_BYTES;
+  ESP_ERROR_CHECK(spi_bus_initialize(VSPI_HOST, &bus, SPI_DMA_CH_AUTO));
+  addDevice();
+
   digitalWrite(PIN_RST, HIGH); delay(20);
   digitalWrite(PIN_RST, LOW);  delay(20);
   digitalWrite(PIN_RST, HIGH); delay(150);
-  ::begin(); cmd(0x01); end(); delay(150);           // software reset
-  ::begin(); cmd(0x11); end(); delay(150);           // sleep out
-  ::begin();
-  cmd(0x3A); SPI.write(0x55);                         // RGB565
-  cmd(0x36); SPI.write(MADCTL);                       // set directly, no rotation presets
-  cmd(0x21);                                          // inversion on (IPS)
-  cmd(0x13);                                          // normal display mode
-  window(0, 0, W, H);
-  uint8_t black[2] = {0, 0};
-  SPI.writePattern(black, 2, (uint32_t)W * H);
-  cmd(0x29);                                          // display on
-  end();
+  cmd(0x01); delay(150);                  // software reset
+  cmd(0x11); delay(150);                  // sleep out
+  cmd(0x3A); data({0x55});                // RGB565
+  cmd(0x36); data({MADCTL});              // set directly, no rotation presets
+  cmd(0x21);                              // inversion on (IPS)
+  cmd(0x13);                              // normal display mode
+  // clear to black
+  static uint16_t black[W * 10];
+  memset(black, 0, sizeof black);
+  beginFrame();
+  for (int y = 0; y < H; y += 10) { acquire(); pushStrip(black, 10); }
+  finish();
+  cmd(0x29);                              // display on
   delay(20);
 }
 
-void pushRows(int y, int rows, const uint16_t* px) {
-  ::begin();
-  window(0, y, W, rows);
-  SPI.writeBytes(reinterpret_cast<const uint8_t*>(px), (size_t)W * rows * 2);
-  end();
+bool setSpeed(int m) {
+  if (m != 20 && m != 26 && m != 40) return false;
+  finish();
+  spi_bus_remove_device(dev);
+  mhz = m;
+  addDevice();
+  return true;
+}
+int speed() { return mhz; }
+
+void beginFrame() {
+  finish();
+  cmd(0x2A); data({0, 0, 0, W - 1});      // columns 0..239 (offset 0 in this orientation)
+  cmd(0x2B); data({0, 0, 0, H - 1});      // rows 0..239
+  cmd(0x2C);                              // memory write: the strips follow
+}
+
+void acquire() {
+  while (inFlight > 1) {
+    spi_transaction_t* done;
+    spi_device_get_trans_result(dev, &done, portMAX_DELAY);
+    --inFlight;
+  }
+}
+
+void pushStrip(const uint16_t* px, int rows) {
+  spi_transaction_t& t = trans[nextTrans];
+  nextTrans ^= 1;
+  t = {};
+  t.length = W * rows * 16;
+  t.tx_buffer = px;
+  t.user = (void*)1;
+  ESP_ERROR_CHECK(spi_device_queue_trans(dev, &t, portMAX_DELAY));
+  ++inFlight;
+}
+
+void finish() {
+  while (inFlight > 0) {
+    spi_transaction_t* done;
+    spi_device_get_trans_result(dev, &done, portMAX_DELAY);
+    --inFlight;
+  }
 }
 
 }  // namespace lcd

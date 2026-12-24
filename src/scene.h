@@ -1,17 +1,20 @@
 // The aquarium: fish, seaweed, bubbles and food, rendered in horizontal strips.
 #pragma once
 #include <Arduino.h>
+#include "gfx.h"
 
 namespace scene {
-constexpr int STRIP_H = 20;   // rows per strip: 240 x 20 x 2 bytes = 9.6 KB buffer
+constexpr int STRIP_H = gfx::STRIP_H;
 constexpr int FISH_NAME_MAX = 15;
 constexpr int FISH_SIZE_MIN = 24, FISH_SIZE_MAX = 100;   // fish length in pixels
 
-enum Mode { FISH, DOG };   // three fish, or one white Shih Tzu
+enum Mode { FISH, DOG, CLOCK };   // three fish, one white Shih Tzu, or the clock
 
 void begin();
 void setMode(Mode m);
 Mode getMode();
+void setOverlay(bool on);     // show the time behind the fish / the dog
+bool getOverlay();
 void tap();                   // single knock: fish dart away, the dog hops
 void update(float dt);        // advance the animation by dt seconds
 // Draw rows [y0, y0 + STRIP_H) into buf (lcd::W * STRIP_H pixels, byte-swapped RGB565).

@@ -1,38 +1,10 @@
 #include "scene.h"
-#include "display.h"
+#include "gfx.h"
+#include "clockface.h"
 #include <math.h>
 
 namespace {
-using lcd::W;
-using lcd::H;
-using scene::STRIP_H;
-
-// ---------- colors ----------
-constexpr uint16_t rgb(uint8_t r, uint8_t g, uint8_t b) {
-  return ((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3);
-}
-struct Rgb { float r, g, b; };
-uint16_t shade(Rgb c, float k) {   // k = brightness factor, clamped
-  auto ch = [k](float v) { v *= k; return (uint8_t)(v < 0 ? 0 : v > 255 ? 255 : v); };
-  return rgb(ch(c.r), ch(c.g), ch(c.b));
-}
-
-// ---------- strip buffer access ----------
-uint16_t* buf;
-int stripTop;   // first row of the current strip
-
-inline void plot(int x, int y, uint16_t c) {
-  if ((unsigned)x < (unsigned)W && y >= stripTop && y < stripTop + STRIP_H)
-    buf[(y - stripTop) * W + x] = __builtin_bswap16(c);
-}
-inline void span(int y, int xa, int xb, uint16_t c) {   // inclusive
-  if (y < stripTop || y >= stripTop + STRIP_H) return;
-  if (xa < 0) xa = 0;
-  if (xb >= W) xb = W - 1;
-  uint16_t s = __builtin_bswap16(c);
-  for (uint16_t* p = buf + (y - stripTop) * W + xa, *e = buf + (y - stripTop) * W + xb; p <= e; ++p) *p = s;
-}
-inline float frand(float a, float b) { return a + (b - a) * (random(10000) / 10000.0f); }
+using namespace gfx;
 
 float now = 0;   // scene time in seconds
 
@@ -75,12 +47,13 @@ constexpr float GROUND_Y = H - 7, PELLET_LIFE = 30;
 Pellet pellets[NPELLET];
 
 float fallSpeed = 14.0f;   // px/s; kibble for the dog falls faster than fish flakes
+float groundY = GROUND_Y;  // where food comes to rest
 
 void pelletsUpdate(float dt) {
   for (auto& p : pellets) {
     if (!p.alive) continue;
     p.age += dt;
-    if (p.y < GROUND_Y) p.y = fminf(GROUND_Y, p.y + dt * fallSpeed);
+    if (p.y < groundY) p.y = fminf(groundY, p.y + dt * fallSpeed);
     if (p.age > PELLET_LIFE) p.alive = false;
   }
 }
@@ -88,7 +61,7 @@ void pelletsUpdate(float dt) {
 void pelletDraw(const Pellet& p) {
   if (!p.alive) return;
   float fade = p.age > PELLET_LIFE - 5 ? (PELLET_LIFE - p.age) / 5 : 1;   // dissolve
-  float wob = p.y < GROUND_Y ? sinf(now * 4.0f + p.x) * 1.2f : 0;
+  float wob = p.y < groundY ? sinf(now * 4.0f + p.x) * 1.2f : 0;
   int x = (int)(p.x + wob), y = (int)p.y;
   uint16_t c = shade({230, 150, 60}, fade), d = shade({150, 80, 30}, fade);
   plot(x, y, c); plot(x + 1, y, c); plot(x, y + 1, d); plot(x + 1, y + 1, d);
@@ -277,7 +250,7 @@ struct Dog {
   Pellet* meal = nullptr;
 } dog;
 
-constexpr float DOG_FLOOR = H - 4;
+constexpr float DOG_FLOOR = H - 9;   // paws on the grass
 constexpr float DOG_HEAD_X = 26;   // head center, local
 
 inline float dogHeadScreenX() { return dog.x + dog.face * DOG_HEAD_X * dog.scale; }
@@ -297,7 +270,7 @@ void dogUpdate(float dt) {
     Pellet* best = nullptr;
     float bestD = 1e9f;
     for (auto& p : pellets)
-      if (p.alive && p.y > GROUND_Y - 30) {
+      if (p.alive && p.y > groundY - 30) {
         float dd = fabsf(p.x - dogHeadScreenX());
         if (dd < bestD) { bestD = dd; best = &p; }
       }
@@ -498,10 +471,117 @@ void dogDraw() {
     }
   }
   // soft shadow on the sand
-  for (int x = (int)(d.x - 30 * s); x <= (int)(d.x + 30 * s); ++x) plot(x, H - 2, rgb(25, 20, 15));
+  for (int x = (int)(d.x - 28 * s); x <= (int)(d.x + 28 * s); ++x) blend(x, (int)DOG_FLOOR + 1, {0, 0, 0}, 0.5f);
+}
+
+// ---------- night garden (dog mode background) ----------
+inline uint32_t hash32(uint32_t x) { x ^= x >> 16; x *= 0x7feb352d; x ^= x >> 15; x *= 0x846ca68b; x ^= x >> 16; return x; }
+constexpr int GRASS_TOP = H - 16;
+
+void skyDraw() {
+  for (int i = 0; i < 46; ++i) {   // twinkling stars
+    uint32_t h = hash32(i * 7919 + 13);
+    int x = h % W, y = (h >> 8) % 150;
+    if (!inStrip(y)) continue;
+    float k = 0.25f + 0.3f * (0.5f + 0.5f * sinf(now * (1.0f + (h >> 20 & 7) * 0.3f) + i));
+    plot(x, y, shade({255, 255, 230}, k * (1 + (h >> 28 & 1))));
+  }
+  const float mx = 204, my = 100, mr = 15;   // crescent moon (below the background clock)
+  for (int y = max(stripTop, (int)(my - mr - 8)); y <= min(stripTop + STRIP_H - 1, (int)(my + mr + 8)); ++y)
+    for (int x = (int)(mx - mr - 8); x <= (int)(mx + mr + 8); ++x) {
+      float dx = x + 0.5f - mx, dy = y + 0.5f - my, d = sqrtf(dx * dx + dy * dy);
+      float ex = dx - 8, ey = dy + 5, d2 = sqrtf(ex * ex + ey * ey);
+      if (d < mr + 0.5f && d2 > mr - 2) blend(x, y, {255, 240, 190}, fminf(1, mr + 0.5f - d) * fminf(1, d2 - mr + 2.5f));
+      else if (d >= mr) glow(x, y, {255, 240, 190}, 0.06f * expf(-(d - mr) / 4));
+    }
+}
+
+void kennelDraw() {
+  const int x0 = 12, x1 = 76, base = GRASS_TOP + 4, wallTop = base - 42, apex = base - 66, cx = (x0 + x1) / 2;
+  for (int y = max(stripTop, apex - 2); y <= min(stripTop + STRIP_H - 1, base); ++y) {
+    if (y >= wallTop) {   // planked walls, arched door
+      for (int x = x0 + 3; x <= x1 - 3; ++x) {
+        float k = ((y - wallTop) % 9 == 0) ? 0.55f : 0.8f - 0.2f * (y - wallTop) / 42.0f;
+        float dx = x + 0.5f - cx, dyTop = y - (base - 22);
+        bool door = fabsf(dx) < 11 && (y > base - 22 || dx * dx + dyTop * dyTop < 121);
+        plot(x, y, door ? rgb(12, 6, 4) : shade({150, 72, 40}, k));
+      }
+    }
+    // roof: overhanging triangle with a darker edge
+    float half = (y - apex) * 0.92f + 2;
+    if (y >= apex && y <= wallTop + 3) {
+      int xa = (int)(cx - half), xb = (int)(cx + half);
+      for (int x = xa; x <= xb; ++x) {
+        bool edge = x - xa < 3 || xb - x < 3 || y > wallTop;
+        plot(x, y, edge ? rgb(90, 25, 20) : shade({170, 45, 35}, 0.85f - 0.25f * (y - apex) / 24.0f));
+      }
+    }
+  }
+  // name plate over the door
+  for (int y = max(stripTop, base - 36); y <= min(stripTop + STRIP_H - 1, base - 31); ++y)
+    span(y, cx - 9, cx + 9, rgb(230, 210, 160));
+}
+
+void grassDraw() {
+  for (int y = max(stripTop, GRASS_TOP - 8); y < min(H, stripTop + STRIP_H); ++y)
+    for (int x = 0; x < W; ++x) {
+      uint32_t h = hash32(x * 31 + 7);
+      float blade = 3 + (h & 7);                                 // blade height above the lawn
+      float sway = sinf(now * 1.3f + x * 0.15f) * 0.8f;
+      if (y < GRASS_TOP) {
+        int bx = x - (int)(sway * (GRASS_TOP - y) / blade);
+        if (y >= GRASS_TOP - blade && (hash32(bx * 31 + 7) & 1))
+          plot(x, y, shade({60, 170, 70}, 0.5f + 0.4f * (GRASS_TOP - y) / blade));
+        continue;
+      }
+      float k = 0.5f - 0.25f * (y - GRASS_TOP) / 16.0f + 0.12f * ((hash32(x * 977 + y * 131) >> 28) / 15.0f);
+      plot(x, y, shade({40, 140, 50}, k));
+    }
+}
+
+void flowersDraw() {
+  static const float FX[] = {150, 168, 212, 230};
+  static const float FH[] = {18, 12, 22, 14};
+  static const Rgb FC[] = {{255, 120, 180}, {255, 255, 255}, {120, 160, 255}, {255, 200, 80}};
+  for (int i = 0; i < 4; ++i) {
+    float sway = sinf(now * 1.1f + i * 1.7f) * 1.5f;
+    float topY = GRASS_TOP + 2 - FH[i], hx = FX[i] + sway;
+    for (int y = (int)topY; y <= GRASS_TOP + 2; ++y)            // stem
+      plot((int)(FX[i] + sway * (GRASS_TOP + 2 - y) / FH[i]), y, rgb(40, 130, 50));
+    for (int y = (int)topY - 5; y <= (int)topY + 5; ++y)          // five petals + center
+      for (int x = (int)hx - 5; x <= (int)hx + 5; ++x) {
+        float dx = x + 0.5f - hx, dy = y + 0.5f - topY, d = dx * dx + dy * dy;
+        if (d < 3.5f) plot(x, y, rgb(255, 220, 60));
+        else if (d < 20) {
+          float a = atan2f(dy, dx) * 5 / 2;                     // 5 lobes
+          if (d < 9 + 11 * fabsf(cosf(a))) plot(x, y, shade(FC[i], 0.9f));
+        }
+      }
+  }
+}
+
+struct Firefly { float x0, y0, ax, ay, fx, fy, phase; };
+Firefly flies[] = {
+  {60, 110, 40, 25, 0.21f, 0.33f, 0}, {170, 90, 50, 30, 0.17f, 0.27f, 2},
+  {120, 150, 60, 20, 0.13f, 0.41f, 4}, {200, 140, 25, 35, 0.23f, 0.19f, 1},
+  {35, 170, 25, 15, 0.31f, 0.23f, 3}, {140, 60, 45, 20, 0.11f, 0.29f, 5},
+};
+
+void firefliesDraw() {
+  for (auto& f : flies) {
+    float x = f.x0 + f.ax * sinf(now * f.fx * 6.28f + f.phase), y = f.y0 + f.ay * sinf(now * f.fy * 6.28f + f.phase * 1.3f);
+    float pulse = 0.5f + 0.5f * sinf(now * 2.2f + f.phase * 2);
+    if (pulse < 0.15f) continue;
+    for (int py = max(stripTop, (int)y - 6); py <= min(stripTop + STRIP_H - 1, (int)y + 6); ++py)
+      for (int px = (int)x - 6; px <= (int)x + 6; ++px) {
+        float dx = px + 0.5f - x, dy = py + 0.5f - y, d = sqrtf(dx * dx + dy * dy);
+        glow(px, py, {200, 255, 90}, pulse * (d < 1.3f ? 1.0f : 0.5f * expf(-d / 1.8f)));
+      }
+  }
 }
 
 scene::Mode mode = scene::FISH;
+bool overlay = false;
 }  // namespace
 
 namespace scene {
@@ -544,11 +624,15 @@ void begin() {
 void setMode(Mode m) {
   mode = m;
   fallSpeed = m == DOG ? 70.0f : 14.0f;
+  groundY = m == DOG ? DOG_FLOOR - 1 : GROUND_Y;
   for (auto& p : pellets) p.alive = false;
 }
 Mode getMode() { return mode; }
+void setOverlay(bool on) { overlay = on; }
+bool getOverlay() { return overlay; }
 
 void tap() {   // a single knock on the tank
+  if (mode == CLOCK) return;
   if (mode == DOG) { dogHop(); return; }
   for (auto& f : fish) {   // startled: dart away for a moment
     f.dir = random(2) ? 1 : -1;
@@ -559,28 +643,45 @@ void tap() {   // a single knock on the tank
 
 void update(float dt) {
   now += dt;
+  if (mode == CLOCK) return;
   pelletsUpdate(dt);
-  if (mode == FISH) for (auto& f : fish) fishUpdate(f, dt);
-  else dogUpdate(dt);
-  for (auto& b : bubbles) {
-    b.y -= b.speed * dt;
-    if (b.y < -b.r - 2) bubbleSpawn(b, false);
+  if (mode == FISH) {
+    for (auto& f : fish) fishUpdate(f, dt);
+    for (auto& b : bubbles) {
+      b.y -= b.speed * dt;
+      if (b.y < -b.r - 2) bubbleSpawn(b, false);
+    }
+  } else {
+    dogUpdate(dt);
   }
 }
 
 void render(int top, uint16_t* out) {
-  buf = out;
-  stripTop = top;
-  memset(buf, 0, W * STRIP_H * 2);   // black: dark areas look transparent in the cube
-  for (auto& w : weeds) weedDraw(w);
-  groundDraw();
-  for (auto& p : pellets) pelletDraw(p);
-  if (mode == FISH) {
-    for (auto& f : fish) fishDraw(f);
-    for (auto& b : bubbles) bubbleDraw(b);
-  } else {
-    for (auto& b : bubbles) bubbleDraw(b);
-    dogDraw();
+  gfx::buf = out;
+  gfx::stripTop = top;
+  memset(out, 0, W * STRIP_H * 2);   // black: dark areas look transparent in the cube
+  switch (mode) {
+    case CLOCK:
+      clockface::draw(now);
+      break;
+    case FISH:
+      if (overlay) clockface::drawOverlay();
+      for (auto& w : weeds) weedDraw(w);
+      groundDraw();
+      for (auto& p : pellets) pelletDraw(p);
+      for (auto& f : fish) fishDraw(f);
+      for (auto& b : bubbles) bubbleDraw(b);
+      break;
+    case DOG:
+      skyDraw();
+      if (overlay) clockface::drawOverlay();
+      kennelDraw();
+      flowersDraw();
+      grassDraw();
+      for (auto& p : pellets) pelletDraw(p);
+      dogDraw();
+      firefliesDraw();
+      break;
   }
 }
 

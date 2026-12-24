@@ -1,0 +1,60 @@
+// Drawing into the current strip buffer: shared by the aquarium, the dog and the clock.
+#pragma once
+#include <Arduino.h>
+#include "display.h"
+
+namespace gfx {
+constexpr int STRIP_H = 20;   // rows per strip: 240 x 20 x 2 bytes = 9.6 KB buffer
+using lcd::W;
+using lcd::H;
+
+extern uint16_t* buf;   // current strip, byte-swapped RGB565
+extern int stripTop;    // first row of the current strip
+
+constexpr uint16_t rgb(uint8_t r, uint8_t g, uint8_t b) {
+  return ((r & 0xF8) << 8) | ((g & 0xFC) << 3) | (b >> 3);
+}
+struct Rgb { float r, g, b; };
+inline Rgb hexRgb(uint32_t c) { return {(float)(c >> 16 & 255), (float)(c >> 8 & 255), (float)(c & 255)}; }
+inline uint16_t shade(Rgb c, float k) {   // k = brightness factor, clamped
+  auto ch = [k](float v) { v *= k; return (uint8_t)(v < 0 ? 0 : v > 255 ? 255 : v); };
+  return rgb(ch(c.r), ch(c.g), ch(c.b));
+}
+inline float frand(float a, float b) { return a + (b - a) * (random(10000) / 10000.0f); }
+
+inline bool inStrip(int y) { return y >= stripTop && y < stripTop + STRIP_H; }
+inline void plot(int x, int y, uint16_t c) {
+  if ((unsigned)x < (unsigned)W && inStrip(y)) buf[(y - stripTop) * W + x] = __builtin_bswap16(c);
+}
+inline void span(int y, int xa, int xb, uint16_t c) {   // inclusive
+  if (!inStrip(y)) return;
+  if (xa < 0) xa = 0;
+  if (xb >= W) xb = W - 1;
+  uint16_t s = __builtin_bswap16(c);
+  for (uint16_t *p = buf + (y - stripTop) * W + xa, *e = buf + (y - stripTop) * W + xb; p <= e; ++p) *p = s;
+}
+// Mix color c over what is already there; a = 0..1.
+inline void blend(int x, int y, Rgb c, float a) {
+  if ((unsigned)x >= (unsigned)W || !inStrip(y) || a <= 0) return;
+  if (a > 1) a = 1;
+  uint16_t& p = buf[(y - stripTop) * W + x];
+  uint16_t o = __builtin_bswap16(p);
+  float r = ((o >> 11) << 3), g = (((o >> 5) & 63) << 2), b = ((o & 31) << 3);
+  p = __builtin_bswap16(rgb(r + (c.r - r) * a, g + (c.g - g) * a, b + (c.b - b) * a));
+}
+// Add light (for glows): brightens toward c.
+inline void glow(int x, int y, Rgb c, float a) {
+  if ((unsigned)x >= (unsigned)W || !inStrip(y) || a <= 0) return;
+  uint16_t& p = buf[(y - stripTop) * W + x];
+  uint16_t o = __builtin_bswap16(p);
+  float r = ((o >> 11) << 3) + c.r * a, g = (((o >> 5) & 63) << 2) + c.g * a, b = ((o & 31) << 3) + c.b * a;
+  p = __builtin_bswap16(rgb(r > 255 ? 255 : r, g > 255 ? 255 : g, b > 255 ? 255 : b));
+}
+
+// ---- text (UTF-8, DejaVu Sans Bold, 32 px line at scale 1) ----
+int lineHeight(float scale);
+int textWidth(const char* s, float scale);
+// Draws one line with its top-left corner at (x, y). alpha scales the whole text.
+void text(int x, int y, const char* s, float scale, Rgb color, float alpha = 1.0f);
+void textCentered(int cx, int y, const char* s, float scale, Rgb color, float alpha = 1.0f);
+}  // namespace gfx

@@ -4,7 +4,13 @@
 //   name <fish> <text>  rename fish 0-2
 //   color <fish> <rrggbb>
 //   size <fish> <24-100>
-//   mode fish|dog       three fish, or one white Shih Tzu
+//   mode fish|dog|clock three fish, one white Shih Tzu, or the clock
+//   clock <style>       digital, analog, neon, matrix or text
+//   text <text>         custom text for the "text" clock style (max 40 bytes, UTF-8)
+//   clockcolor <rrggbb>
+//   overlay on|off      show the time behind the fish / the dog
+//   time <epoch> <min>  set the clock: unix seconds and the UTC offset in minutes (the app does this)
+//   spi <20|26|40>      screen SPI clock in MHz
 //   tap                 simulate a knock;  tap <g> sets the tap threshold
 //   imu                 motion sensor readings
 //   state               print the state JSON

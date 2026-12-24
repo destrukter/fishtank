@@ -6,14 +6,22 @@
 #include "ble.h"
 #include "imu.h"
 
-static uint16_t strip[lcd::W * scene::STRIP_H];
+// Two strip buffers: one is drawn while the other is still going out over DMA.
+alignas(4) static uint16_t strips[2][lcd::W * scene::STRIP_H];
 static constexpr uint32_t FRAME_MS = 33;   // cap at about 30 fps
+static uint32_t renderUs = 0;              // time spent drawing (not waiting) in the last frame
 
 static void drawFrame() {
-  for (int y = 0; y < lcd::H; y += scene::STRIP_H) {
-    scene::render(y, strip);
-    lcd::pushRows(y, scene::STRIP_H, strip);
+  uint32_t spent = 0;
+  lcd::beginFrame();
+  for (int y = 0, k = 0; y < lcd::H; y += scene::STRIP_H, k ^= 1) {
+    lcd::acquire();                         // buffer k is free again
+    uint32_t t0 = micros();
+    scene::render(y, strips[k]);
+    spent += micros() - t0;
+    lcd::pushStrip(strips[k], scene::STRIP_H);
   }
+  renderUs = spent;                         // the last strips finish in the background
 }
 
 static void handle(const char* line, const char* from) {
@@ -40,7 +48,7 @@ static bool serialLine(char* buf, size_t len) {
 
 void setup() {
   Serial.begin(115200);
-  Serial.println("\r\nFishtank firmware v0.3 (Bluetooth, taps, dog)");
+  Serial.println("\r\nFishtank firmware v0.4 (dog garden, clock, DMA)");
   lcd::begin();
   scene::begin();
   scene::update(0);
@@ -73,7 +81,8 @@ void loop() {
 
   ++frames;
   if (start - statTime >= 10000) {
-    Serial.printf("fps=%.1f free_heap=%u\r\n", frames * 1000.0f / (start - statTime), ESP.getFreeHeap());
+    Serial.printf("fps=%.1f render=%.1fms spi=%dMHz free_heap=%u\r\n", frames * 1000.0f / (start - statTime),
+                  renderUs / 1000.0f, lcd::speed(), ESP.getFreeHeap());
     statTime = start;
     frames = 0;
   }

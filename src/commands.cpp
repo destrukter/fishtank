@@ -2,6 +2,7 @@
 #include "display.h"
 #include "scene.h"
 #include "imu.h"
+#include "clockface.h"
 
 namespace {
 int bright = 80;
@@ -85,7 +86,8 @@ String exec(char* line) {
     char* m = strtok_r(nullptr, " ", &save);
     if (m && !strcmp(m, "fish")) scene::setMode(scene::FISH);
     else if (m && !strcmp(m, "dog")) scene::setMode(scene::DOG);
-    else return "err mode: fish or dog";
+    else if (m && !strcmp(m, "clock")) scene::setMode(scene::CLOCK);
+    else return "err mode: fish, dog or clock";
     return String("ok mode ") + m;
   }
   if (!strcmp(cmd, "tap")) {
@@ -97,8 +99,55 @@ String exec(char* line) {
     return "ok tap threshold " + String(g, 2);
   }
   if (!strcmp(cmd, "imu")) return "ok " + imu::status();
+  if (!strcmp(cmd, "clock")) {
+    char* a = strtok_r(nullptr, " ", &save);
+    clockface::Style st;
+    if (!a || !clockface::parseStyle(a, st)) return "err clock: digital, analog, neon, matrix or text";
+    clockface::setStyle(st);
+    return String("ok clock ") + a;
+  }
+  if (!strcmp(cmd, "text")) {
+    char* rest = save;
+    while (rest && *rest == ' ') ++rest;
+    if (!rest || !*rest) return "err text: missing text";
+    if (strlen(rest) > (size_t)clockface::TEXT_MAX) return "err text: max " + String(clockface::TEXT_MAX) + " bytes";
+    clockface::setText(rest);
+    return "ok text";
+  }
+  if (!strcmp(cmd, "clockcolor")) {
+    char* hex = strtok_r(nullptr, " ", &save);
+    char* end;
+    if (!hex || strlen(hex) != 6) return "err clockcolor: rrggbb";
+    uint32_t rgb = strtoul(hex, &end, 16);
+    if (*end) return "err clockcolor: rrggbb";
+    clockface::setColor(rgb);
+    return "ok clockcolor";
+  }
+  if (!strcmp(cmd, "overlay")) {
+    char* a = strtok_r(nullptr, " ", &save);
+    if (a && !strcmp(a, "on")) scene::setOverlay(true);
+    else if (a && !strcmp(a, "off")) scene::setOverlay(false);
+    else return "err overlay: on or off";
+    return String("ok overlay ") + a;
+  }
+  if (!strcmp(cmd, "time")) {   // time <unix seconds> <offset from UTC in minutes>
+    char* a = strtok_r(nullptr, " ", &save);
+    char* b = strtok_r(nullptr, " ", &save);
+    char* end;
+    long long epoch = a ? strtoll(a, &end, 10) : 0;
+    if (!a || *end || epoch < 1700000000LL) return "err time: <unix seconds> <utc offset minutes>";
+    int off = 0;
+    if (b && !parseInt(b, -840, 840, off)) return "err time: offset -840..840";
+    clockface::setTime((time_t)epoch, off);
+    return "ok time";
+  }
+  if (!strcmp(cmd, "spi")) {
+    int m;
+    if (!parseInt(strtok_r(nullptr, " ", &save), 20, 40, m) || !lcd::setSpeed(m)) return "err spi: 20, 26 or 40";
+    return "ok spi " + String(m) + " MHz";
+  }
   if (!strcmp(cmd, "state")) return "ok " + commands::stateJson();
-  if (!strcmp(cmd, "help")) return "ok commands: feed [n], bright <0-100>, mode fish|dog, name <i> <text>, color <i> <rrggbb>, size <i> <n>, tap [g], imu, state";
+  if (!strcmp(cmd, "help")) return "ok commands: feed [n], bright <0-100>, mode fish|dog|clock, clock <style>, text <t>, clockcolor <rrggbb>, overlay on|off, time <epoch> <offset>, name/color/size <i> ..., tap [g], imu, spi <MHz>, state";
   return "err unknown command";
 }
 }  // namespace
@@ -116,13 +165,21 @@ String run(const char* input) {
   // trim trailing whitespace / newlines
   for (int n = strlen(line); n > 0 && isspace((unsigned char)line[n - 1]); --n) line[n - 1] = 0;
   String reply = exec(line);
-  if (strncmp(line, "state", 5) && strncmp(line, "imu", 3) && strncmp(line, "help", 4)) lastMsg = reply;
+  if (strncmp(line, "state", 5) && strncmp(line, "imu", 3) && strncmp(line, "help", 4) && strncmp(line, "time", 4))
+    lastMsg = reply;
   return reply;
 }
 
 String stateJson() {
-  String s = "{\"v\":1,\"mode\":\"" + String(scene::getMode() == scene::DOG ? "dog" : "fish") +
-             "\",\"imu\":" + String(imu::present() ? "true" : "false") + ",\"bright\":" + String(bright) + ",\"msg\":\"" + jsonEscape(lastMsg.c_str()) + "\",\"fish\":[";
+  static const char* const MODES[] = {"fish", "dog", "clock"};
+  char ccol[7];
+  snprintf(ccol, sizeof ccol, "%06x", (unsigned)clockface::color());
+  String s = "{\"v\":2,\"mode\":\"" + String(MODES[scene::getMode()]) +
+             "\",\"clock\":\"" + clockface::styleName(clockface::style()) +
+             "\",\"text\":\"" + jsonEscape(clockface::text()) + "\",\"ccolor\":\"" + ccol +
+             "\",\"overlay\":" + (scene::getOverlay() ? "true" : "false") +
+             ",\"timeset\":" + (clockface::timeValid() ? "true" : "false") +
+             "\",\"imu\":" + String(imu::present() ? "true" : "false") + ",\"bright\":" + String(bright) + ",\"msg\":\"" + jsonEscape(lastMsg.substring(0, 48).c_str()) + "\",\"fish\":[";
   for (int i = 0; i < scene::fishCount(); ++i) {
     char col[7];
     snprintf(col, sizeof col, "%06x", (unsigned)scene::fishColor(i));
