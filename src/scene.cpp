@@ -1,3 +1,5 @@
+// Graphics code: allow the FPU's fast reciprocal/sqrt instructions instead of exact library calls.
+#pragma GCC optimize("fast-math")
 #include "scene.h"
 #include "gfx.h"
 #include "clockface.h"
@@ -124,9 +126,9 @@ void fishDraw(const Fish& f) {
   float fc = f.face;                               // squash while turning
   if (fabsf(fc) < 0.12f) fc = fc < 0 ? -0.12f : 0.12f;
   const float front = bc + a, back = tailEnd;
-  int xa = (int)floorf(f.x + fminf(front * fc, back * fc)) - 1;
-  int xb = (int)ceilf(f.x + fmaxf(front * fc, back * fc)) + 1;
-  int ya = (int)floorf(cy - b * 1.5f) - 1, yb = (int)ceilf(cy + b * 1.3f + fabsf(wag)) + 1;
+  int xa = ffloor(f.x + fminf(front * fc, back * fc)) - 1;
+  int xb = -ffloor(-(f.x + fmaxf(front * fc, back * fc))) + 1;
+  int ya = ffloor(cy - b * 1.5f) - 1, yb = -ffloor(-(cy + b * 1.3f + fabsf(wag))) + 1;
   if (ya < stripTop) ya = stripTop;
   if (yb >= stripTop + STRIP_H) yb = stripTop + STRIP_H - 1;
   if (xa < 0) xa = 0;
@@ -134,10 +136,12 @@ void fishDraw(const Fish& f) {
   // A fish seen edge-on (turning) is a bit darker, which reads as depth.
   const float turnDark = 0.55f + 0.45f * fabsf(f.face);
 
+  const float invFc = 1.0f / fc, invA = 1.0f / a, invB = 1.0f / b;
+  const float invFin = 1.0f / (a * 0.8f), invTail = 1.0f / tailLen;
   for (int sy = ya; sy <= yb; ++sy) {
     const float ly = sy + 0.5f - cy;
     for (int sx = xa; sx <= xb; ++sx) {
-      const float lx = (sx + 0.5f - f.x) / fc;
+      const float lx = (sx + 0.5f - f.x) * invFc;
       // eye
       float ex = lx - eyeX, ey = ly - eyeY;
       if (ex * ex + ey * ey <= eyeR * eyeR) {
@@ -147,7 +151,7 @@ void fishDraw(const Fish& f) {
         continue;
       }
       // body
-      float nx = (lx - bc) / a, ny = ly / b;
+      float nx = (lx - bc) * invA, ny = ly * invB;
       float d = nx * nx + ny * ny;
       if (d <= 1.0f) {
         float k = 1.05f + 0.25f * ny;                         // lighter belly, darker back
@@ -158,13 +162,13 @@ void fishDraw(const Fish& f) {
       }
       // dorsal fin, on top of the body toward the back
       if (ly < 0 && lx > bc - a * 0.55f && lx < bc + a * 0.25f) {
-        float v = (lx - (bc - a * 0.55f)) / (a * 0.8f);       // 0 back .. 1 front
+        float v = (lx - (bc - a * 0.55f)) * invFin;       // 0 back .. 1 front
         float top = -b * (0.9f + 0.55f * (1.0f - v));
         if (ly >= top) { plot(sx, sy, shade(f.color, 0.6f * turnDark)); continue; }
       }
       // tail: widens backward, swings with the wag, forked at the end
       if (lx <= tailBase && lx >= tailEnd) {
-        float u = (tailBase - lx) / tailLen;                  // 0 base .. 1 end
+        float u = (tailBase - lx) * invTail;                  // 0 base .. 1 end
         float c = wag * u * u;
         float hh = b * (0.2f + 0.85f * u);
         float dy = fabsf(ly - c);
@@ -229,7 +233,7 @@ void bubbleDraw(const Bubble& b) {
   int ya = max((int)(b.y - b.r) - 1, stripTop), yb = min((int)(b.y + b.r) + 1, stripTop + STRIP_H - 1);
   for (int y = ya; y <= yb; ++y)
     for (int x = (int)(bx - b.r) - 1; x <= (int)(bx + b.r) + 1; ++x) {
-      float dx = x + 0.5f - bx, dy = y + 0.5f - b.y, d = sqrtf(dx * dx + dy * dy);
+      float dx = x + 0.5f - bx, dy = y + 0.5f - b.y, d = fsqrt(dx * dx + dy * dy);
       if (d > b.r) continue;
       if (d > b.r - 1.2f) plot(x, y, rgb(140, 200, 255));               // rim
       else if (dx < 0 && dy < 0 && d < b.r * 0.6f && d > b.r * 0.2f)
@@ -489,8 +493,8 @@ void skyDraw() {
   const float mx = 204, my = 100, mr = 15;   // crescent moon (below the background clock)
   for (int y = max(stripTop, (int)(my - mr - 8)); y <= min(stripTop + STRIP_H - 1, (int)(my + mr + 8)); ++y)
     for (int x = (int)(mx - mr - 8); x <= (int)(mx + mr + 8); ++x) {
-      float dx = x + 0.5f - mx, dy = y + 0.5f - my, d = sqrtf(dx * dx + dy * dy);
-      float ex = dx - 8, ey = dy + 5, d2 = sqrtf(ex * ex + ey * ey);
+      float dx = x + 0.5f - mx, dy = y + 0.5f - my, d = fsqrt(dx * dx + dy * dy);
+      float ex = dx - 8, ey = dy + 5, d2 = fsqrt(ex * ex + ey * ey);
       if (d < mr + 0.5f && d2 > mr - 2) blend(x, y, {255, 240, 190}, fminf(1, mr + 0.5f - d) * fminf(1, d2 - mr + 2.5f));
       else if (d >= mr) glow(x, y, {255, 240, 190}, 0.06f * fexpneg((d - mr) / 4));
     }

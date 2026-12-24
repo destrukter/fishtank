@@ -1,3 +1,5 @@
+// Graphics code: allow the FPU's fast reciprocal/sqrt instructions instead of exact library calls.
+#pragma GCC optimize("fast-math")
 #include "clockface.h"
 #include "gfx.h"
 #include <sys/time.h>
@@ -35,7 +37,7 @@ inline float segDist(float px, float py, float ax, float ay, float bx, float by)
   float t = l > 0 ? ((px - ax) * dx + (py - ay) * dy) / l : 0;
   t = t < 0 ? 0 : t > 1 ? 1 : t;
   float ex = px - ax - t * dx, ey = py - ay - t * dy;
-  return sqrtf(ex * ex + ey * ey);
+  return fsqrt(ex * ex + ey * ey);
 }
 
 // Squared distance to an axis-aligned segment (all seven-segment strokes are).
@@ -86,13 +88,13 @@ void sevenSeg(int digit, float x, float y, float w, float h, float t, Rgb c, boo
       const float in = t / 2 + 0.5f;                         // anti-aliased edge radius
       if (neon) {
         if (dLit2 > (t / 2 + reach) * (t / 2 + reach)) continue;
-        float dLit = sqrtf(dLit2);
+        float dLit = fsqrt(dLit2);
         if (dLit > t / 2) glow(px, py, c, fexpneg((dLit - t / 2) / 4.0f) * 0.55f);
         if (dLit < in) blend(px, py, {255, 255, 255}, fminf(1, in - dLit) * 0.85f);   // white-hot core
       } else if (dLit2 < in * in) {
-        blend(px, py, c, fminf(1, in - sqrtf(dLit2)));
+        blend(px, py, c, fminf(1, in - fsqrt(dLit2)));
       } else if (dOff2 < in * in) {
-        blend(px, py, c, fminf(1, in - sqrtf(dOff2)) * 0.08f);                        // ghost segment
+        blend(px, py, c, fminf(1, in - fsqrt(dOff2)) * 0.08f);                        // ghost segment
       }
     }
 }
@@ -103,7 +105,7 @@ void colon(float cx, float y, float h, float r, Rgb c, bool on, bool neon) {
     float reach = neon ? r + 10 : r + 1;
     for (int py = max((int)(cy - reach), stripTop); py <= min((int)(cy + reach), stripTop + STRIP_H - 1); ++py)
       for (int px = (int)(cx - reach); px <= (int)(cx + reach); ++px) {
-        float dx = px + 0.5f - cx, dy = py + 0.5f - cy, d = sqrtf(dx * dx + dy * dy);
+        float dx = px + 0.5f - cx, dy = py + 0.5f - cy, d = fsqrt(dx * dx + dy * dy);
         float a = on ? 1.0f : 0.15f;
         if (neon && d > r) glow(px, py, c, fexpneg((d - r) / 4.0f) * 0.5f * a);
         if (d < r + 0.5f) blend(px, py, neon ? Rgb{255, 255, 255} : c, fminf(1, r + 0.5f - d) * a);
@@ -168,7 +170,7 @@ void drawMatrix() {
       float cx = x0 + col * pitch + pitch / 2;
       for (int py = (int)(cy - r - 1); py <= (int)(cy + r + 1); ++py)
         for (int px = (int)(cx - r - 1); px <= (int)(cx + r + 1); ++px) {
-          float dx = px + 0.5f - cx, dy = py + 0.5f - cy, dd = sqrtf(dx * dx + dy * dy);
+          float dx = px + 0.5f - cx, dy = py + 0.5f - cy, dd = fsqrt(dx * dx + dy * dy);
           if (dd < r + 0.5f) blend(px, py, c, fminf(1, r + 0.5f - dd) * (on ? 1.0f : 0.1f));
         }
     }
@@ -191,10 +193,14 @@ void hand(float ang, float len, float tail, float width, Rgb c) {
   float ax = cx - sx * tail, ay = cy - sy * tail, bx = cx + sx * len, by = cy + sy * len;
   int ya = max((int)fminf(ay, by) - (int)width - 1, stripTop), yb = min((int)fmaxf(ay, by) + (int)width + 1, stripTop + STRIP_H - 1);
   int xa = max((int)fminf(ax, bx) - (int)width - 1, 0), xb = min((int)fmaxf(ax, bx) + (int)width + 1, W - 1);
+  const float dx = bx - ax, dy = by - ay, invL = 1.0f / (dx * dx + dy * dy), in = width / 2 + 0.5f;
   for (int py = ya; py <= yb; ++py)
     for (int px = xa; px <= xb; ++px) {
-      float e = width / 2 + 0.5f - segDist(px + 0.5f, py + 0.5f, ax, ay, bx, by);
-      if (e > 0) blend(px, py, c, fminf(1, e));
+      float qx = px + 0.5f - ax, qy = py + 0.5f - ay;
+      float t = (qx * dx + qy * dy) * invL;
+      t = t < 0 ? 0 : t > 1 ? 1 : t;
+      float ex = qx - t * dx, ey = qy - t * dy, d2 = ex * ex + ey * ey;
+      if (d2 < in * in) blend(px, py, c, fminf(1, in - fsqrt(d2)));
     }
 }
 
@@ -208,7 +214,7 @@ void drawAnalog() {
     for (int px = 0; px < W; ++px) {
       float dx = px + 0.5f - cx, dy = py + 0.5f - cy, rr2 = dx * dx + dy * dy;
       if (rr2 > (R + 1) * (R + 1) || rr2 < (R - 16) * (R - 16)) continue;
-      float rr = sqrtf(rr2);
+      float rr = fsqrt(rr2);
       if (rr > R - 1.5f) { blend(px, py, c, fminf(1, R + 1 - rr) * 0.5f); continue; }   // outer rim
       float a = atan2f(dx, -dy);                              // 0 at 12 o'clock, clockwise
       float tick = a / (6.2831853f / 60);
@@ -234,7 +240,7 @@ void drawAnalog() {
   hand(sec / 60 * TAU, 94, 18, 2, {255, 80, 120});
   for (int py = 114; py <= 126; ++py)
     for (int px = 114; px <= 126; ++px) {
-      float dx = px + 0.5f - cx, dy = py + 0.5f - cy, d = sqrtf(dx * dx + dy * dy);
+      float dx = px + 0.5f - cx, dy = py + 0.5f - cy, d = fsqrt(dx * dx + dy * dy);
       if (d < 5.5f) blend(px, py, {255, 80, 120}, fminf(1, 5.5f - d));
     }
 }

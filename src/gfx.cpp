@@ -1,3 +1,5 @@
+// Graphics code: allow the FPU's fast reciprocal/sqrt instructions instead of exact library calls.
+#pragma GCC optimize("fast-math")
 #include "gfx.h"
 #include "font_data.h"
 
@@ -50,11 +52,11 @@ void text(int x, int y, const char* s, float scale, Rgb color, float alpha) {
     int gx0 = (int)(pen + g->xoff * scale), gw = (int)(g->width * scale + 1);
     for (int sy = max(y, stripTop); sy < min(y + h, stripTop + STRIP_H); ++sy) {
       float v = (sy - y + 0.5f) * inv - 0.5f;
-      int vy = (int)floorf(v);
+      int vy = ffloor(v);
       float fy = v - vy;
       for (int sx = max(gx0, 0); sx < min(gx0 + gw, W); ++sx) {
         float u = (sx - gx0 + 0.5f) * inv - 0.5f;   // bilinear sample of the glyph
-        int ux = (int)floorf(u);
+        int ux = ffloor(u);
         float fx = u - ux;
         float a = (alphaAt(g, ux, vy) * (1 - fx) + alphaAt(g, ux + 1, vy) * fx) * (1 - fy) +
                   (alphaAt(g, ux, vy + 1) * (1 - fx) + alphaAt(g, ux + 1, vy + 1) * fx) * fy;

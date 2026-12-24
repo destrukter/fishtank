@@ -31,6 +31,17 @@ inline float fsin(float x) {
   return SIN_LUT[i] + (SIN_LUT[i + 1] - SIN_LUT[i]) * f;
 }
 inline float fcos(float x) { return fsin(x + 1.5707963f); }
+// Square root without the library call (two Newton steps: ~0.01 % error, plenty for pixels).
+inline float fsqrt(float x) {
+  if (x <= 0) return 0;
+  union { float f; uint32_t i; } u{x};
+  u.i = 0x5f3759df - (u.i >> 1);
+  float y = u.f;
+  y *= 1.5f - 0.5f * x * y * y;
+  y *= 1.5f - 0.5f * x * y * y;
+  return x * y;
+}
+inline int ffloor(float x) { int i = (int)x; return x < i ? i - 1 : i; }
 // Cheap stand-in for expf(-x), x >= 0 (soft glows only).
 inline float fexpneg(float x) { return 1.0f / (1.0f + x + 0.5f * x * x); }
 inline float frand(float a, float b) { return a + (b - a) * (random(10000) / 10000.0f); }
